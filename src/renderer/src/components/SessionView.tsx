@@ -160,6 +160,8 @@ interface SessionViewProps {
   theme: ThemeName
   onPreferences: (patch: Partial<Preferences>) => void
   onNotice: (message: string) => void
+  /** Brings in what others pushed to this session's branch. */
+  onPull: (sessionId: string) => Promise<void>
   /** Tabs whose terminal is still running from before this window, as `<sessionId>:<tab key>`. */
   heldTerminals: ReadonlySet<string>
   /** What the previous window stashed about this session, if there was one. */
@@ -174,6 +176,14 @@ interface SessionViewProps {
 
 const STATUS_POLL_MS = 4000
 
+/**
+ * How often opening a session may fetch its repo, so the header can say when origin has commits
+ * the branch lacks. On opening rather than on a timer, like the New session dialog: that is when
+ * the answer is about to be read. Per repo, since its sessions share one set of remote refs.
+ */
+const FETCH_EVERY_MS = 2 * 60_000
+const lastFetch = new Map<string, number>()
+
 export default function SessionView({
   session,
   repo,
@@ -186,6 +196,7 @@ export default function SessionView({
   theme,
   onPreferences,
   onNotice,
+  onPull,
   heldTerminals,
   restored,
   arranged,
@@ -420,6 +431,25 @@ export default function SessionView({
       window.removeEventListener('focus', onFocus)
     }
   }, [active, local, refresh])
+
+  useEffect(() => {
+    if (!active || local) return
+    const last = lastFetch.get(session.repoId) ?? 0
+    if (Date.now() - last < FETCH_EVERY_MS) return
+    lastFetch.set(session.repoId, Date.now())
+    void window.maestro.repos.fetch(session.repoId).then(() => refresh())
+  }, [active, local, session.repoId, refresh])
+
+  const [pulling, setPulling] = useState(false)
+  const pull = useCallback(async () => {
+    setPulling(true)
+    try {
+      await onPull(session.id)
+    } finally {
+      setPulling(false)
+    }
+    await refresh()
+  }, [onPull, session.id, refresh])
 
   // ── editor ────────────────────────────────────────────────────────────────
   const attachEditor = useCallback(
@@ -898,6 +928,17 @@ export default function SessionView({
             {status &&
               (status.landing ? status.landing.commitsAfter > 0 : status.ahead > 0) &&
               status.unpushed !== null && <PushChip unpushed={status.unpushed} />}
+            {!!status?.incoming && (
+              <button
+                className="pull-chip"
+                disabled={pulling}
+                data-tip={`Pull ${status.incoming === 1 ? 'the commit' : `${status.incoming} commits`} pushed to ${session.branch}`}
+                onClick={() => void pull()}
+              >
+                <i className="ph ph-cloud-arrow-down" />
+                {status.incoming} on origin
+              </button>
+            )}
           </div>
         </div>
         {/* Appears once there is something to undo — an arrangement is its own invitation. */}

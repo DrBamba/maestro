@@ -16,6 +16,7 @@ import type {
   MergeResult,
   PrInput,
   PrResult,
+  PullResult,
   PrStatus,
   GithubAccounts,
   AccountGuess,
@@ -538,7 +539,9 @@ export function registerIpc(): void {
         ref: repo.defaultBranch,
         kind: 'default',
         label: repo.defaultBranch,
-        checkedOutAt: held.get(repo.defaultBranch) ?? null
+        checkedOutAt: held.get(repo.defaultBranch) ?? null,
+        // So the dialog can offer to pull before cutting from a stale default branch.
+        incoming: (await git.incoming(repo.path, repo.defaultBranch)) ?? undefined
       }
     ]
 
@@ -573,6 +576,17 @@ export function registerIpc(): void {
     const repo = store.repo(repoId)
     if (!repo) return false
     return git.fetchRemotes(repo.path)
+  })
+
+  /**
+   * Fast-forwards a local branch — the default one when none is named — to origin's copy, so what
+   * is cut from it next starts current. Never rewrites it: a branch with commits origin lacks is
+   * left as it is.
+   */
+  ipcMain.handle('repo:pull', async (_e, repoId: string, branch?: string): Promise<PullResult> => {
+    const repo = store.repo(repoId)
+    if (!repo) return { ok: false, pulled: 0, conflicts: [], message: 'Repo not found.' }
+    return git.pullBranch(repo.path, branch || repo.defaultBranch, { rebase: false })
   })
 
   /** Existing worktrees of known repos that Maestro could adopt. */
@@ -763,6 +777,16 @@ export function registerIpc(): void {
       refreshBadge()
     }
     return { ok: true, conflicts: [], message: '' }
+  })
+
+  /**
+   * Brings in what others pushed to this session's branch. Its own unpushed commits are rebased on
+   * top, as `git pull --rebase` would; a conflict stops in place like Merge does.
+   */
+  ipcMain.handle('git:pull', async (_e, sessionId: string): Promise<PullResult> => {
+    const ctx = requireSession(sessionId)
+    if (!ctx) return { ok: false, pulled: 0, conflicts: [], message: 'Session not found.' }
+    return git.pullBranch(ctx.repo.path, ctx.session.branch, { rebase: true })
   })
 
   ipcMain.handle('git:createPr', async (_e, input: PrInput): Promise<PrResult> => {

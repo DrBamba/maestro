@@ -45,6 +45,7 @@ import { initialTheme } from './theme'
 import { playChime } from './lib/chime'
 import { mac, useShortcuts } from './lib/shortcuts'
 import { chordHint } from '@shared/shortcuts'
+import { pullNotice } from './lib/format'
 
 type Overlay =
   | 'palette'
@@ -651,6 +652,35 @@ export default function App(): React.JSX.Element {
     [activeId, activeBase, notice]
   )
 
+  /** Fast-forwards a repo's default branch to origin's, so sessions cut from it next start current. */
+  const pullRepo = useCallback(
+    async (repoId: string) => {
+      const repo = repos.find((r) => r.id === repoId)
+      if (!repo) return
+      notice(`Pulling ${repo.defaultBranch}…`, 30_000)
+      const result = await window.maestro.repos.pull(repoId)
+      notice(pullNotice(repo.defaultBranch, result), result.ok ? 2600 : 6000)
+      void window.maestro.git.sync().then(setSyncs)
+    },
+    [repos, notice]
+  )
+
+  /** Brings in what others pushed to a session's branch. */
+  const pullSession = useCallback(
+    async (sessionId: string) => {
+      const session = sessions.find((s) => s.id === sessionId)
+      if (!session) return
+      notice(`Pulling ${session.branch}…`, 30_000)
+      const result = await window.maestro.git.pull(sessionId)
+      const message = pullNotice(session.branch, result)
+      notice(
+        result.conflicts.length ? `${message}. Resolve them, then run git rebase --continue.` : message,
+        result.ok ? 2600 : 8000
+      )
+    },
+    [sessions, notice]
+  )
+
   const handToClaude = useCallback(
     (paths: string[]) => {
       if (!activeId) return
@@ -808,6 +838,16 @@ export default function App(): React.JSX.Element {
         run: () => setOverlay('addRepo')
       },
       ...repos.map((repo) => ({
+        id: `pull-repo-${repo.id}`,
+        icon: 'ph ph-cloud-arrow-down',
+        label: `Pull ${repo.defaultBranch}: ${repo.name}`,
+        hint: 'from origin',
+        run: () => {
+          setOverlay(null)
+          void pullRepo(repo.id)
+        }
+      })),
+      ...repos.map((repo) => ({
         id: `remove-repo-${repo.id}`,
         icon: 'ph ph-trash',
         label: `Remove repo: ${repo.name}`,
@@ -873,6 +913,16 @@ export default function App(): React.JSX.Element {
             icon: 'ph ph-arrows-merge',
             label: `Merge into ${activeBase}`,
             run: () => setOverlay('merge')
+          },
+          {
+            id: 'pull',
+            icon: 'ph ph-cloud-arrow-down',
+            label: `Pull ${activeSession.branch}`,
+            hint: 'from origin',
+            run: () => {
+              setOverlay(null)
+              void pullSession(activeSession.id)
+            }
           },
           {
             id: 'pr',
@@ -999,6 +1049,8 @@ export default function App(): React.JSX.Element {
     openDispose,
     openRemoveRepo,
     openRename,
+    pullRepo,
+    pullSession,
     restoreSession,
     selectSession,
     navOrder,
@@ -1040,6 +1092,7 @@ export default function App(): React.JSX.Element {
         onReorderRepos={reorderRepos}
         onAddRepo={() => setOverlay('addRepo')}
         onRemoveRepo={openRemoveRepo}
+        onPullRepo={(id) => void pullRepo(id)}
         onDeleteLocalFolder={openDeleteFolder}
         onRestore={(id) => void restoreSession(id)}
         onArchive={(id) => openDispose(id, 'archive')}
@@ -1081,6 +1134,7 @@ export default function App(): React.JSX.Element {
             theme={theme}
             onPreferences={(patch) => void updatePreferences(patch)}
             onNotice={notice}
+            onPull={pullSession}
             heldTerminals={heldTerminals.current}
             restored={windowState.current[sessionStashKey(session.id)] as SessionWindowState | undefined}
             arranged={arrangements.current[session.id] as SessionArrangement | undefined}
