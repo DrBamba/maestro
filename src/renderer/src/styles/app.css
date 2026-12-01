@@ -271,10 +271,13 @@ select {
 }
 
 /* Removing a repo is rare, so its button waits for hover rather than sitting beside +. */
+.repo-head__pull,
 .repo-head__remove {
   display: none;
 }
 
+.repo-head:hover .repo-head__pull,
+.repo-head:focus-within .repo-head__pull,
 .repo-head:hover .repo-head__remove,
 .repo-head:focus-within .repo-head__remove {
   display: inline-flex;
@@ -1011,7 +1014,8 @@ select {
 }
 
 .landing-chip,
-.push-chip {
+.push-chip,
+.pull-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1022,13 +1026,32 @@ select {
 }
 
 .landing-chip i,
-.push-chip i {
+.push-chip i,
+.pull-chip i {
   font-size: 13px;
 }
 
 .push-chip {
   color: var(--color-neutral-600);
   background: color-mix(in srgb, var(--color-neutral-600) 12%, transparent);
+}
+
+.pull-chip {
+  border: none;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  color: var(--color-accent-400);
+  background: color-mix(in srgb, var(--color-accent-400) 12%, transparent);
+}
+
+.pull-chip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-accent-400) 22%, transparent);
+}
+
+.pull-chip:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .push-chip.is-pushed {
@@ -1483,6 +1506,19 @@ select {
   padding-top: 6px;
   padding-bottom: 6px;
   font-size: 13px;
+}
+
+.field__hint-action {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--color-accent-400);
+  cursor: pointer;
+}
+
+.field__hint-action:hover:not(:disabled) {
+  text-decoration: underline;
 }
 
 .field__hint--error {

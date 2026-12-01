@@ -18,6 +18,7 @@ import type {
   GitStatus,
   MergeInput,
   MergeResult,
+  PullResult,
   PrInput,
   PrResult,
   PrStatus,
@@ -140,6 +141,9 @@ const api = {
       ipcRenderer.invoke('repo:remove', id, options),
     /** Refreshes remote-tracking refs; false when there was no remote to reach. */
     fetch: (id: string): Promise<boolean> => ipcRenderer.invoke('repo:fetch', id),
+    /** Fast-forwards `branch`, or the default branch, to origin's copy. */
+    pull: (id: string, branch?: string): Promise<PullResult> =>
+      ipcRenderer.invoke('repo:pull', id, branch),
     /** Whether a worktree cut from `ref` would carry `.maestro/setup.sh`. */
     setupScriptAt: (id: string, ref: string): Promise<boolean> =>
       ipcRenderer.invoke('repo:setupScriptAt', id, ref),
@@ -239,6 +243,8 @@ const api = {
     remote: (sessionId: string): Promise<string | null> =>
       ipcRenderer.invoke('git:remote', sessionId),
     merge: (input: MergeInput): Promise<MergeResult> => ipcRenderer.invoke('git:merge', input),
+    /** Brings in what others pushed to the session's branch. */
+    pull: (sessionId: string): Promise<PullResult> => ipcRenderer.invoke('git:pull', sessionId),
     createPr: (input: PrInput): Promise<PrResult> => ipcRenderer.invoke('git:createPr', input),
     prStatus: (sessionId: string): Promise<PrStatus | null> =>
       ipcRenderer.invoke('git:prStatus', sessionId)

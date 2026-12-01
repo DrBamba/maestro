@@ -46,3 +46,10 @@ export function sinceLanding(commits: number, files: number): string {
 export function landedOn(where: 'remote' | 'local', ref: string): string {
   return where === 'remote' ? `On ${ref}` : `Merged into ${ref} · not pushed`
 }
+
+/** The toast after a pull: how many commits came in, or why none did. */
+export function pullNotice(branch: string, result: { ok: boolean; pulled: number; message: string }): string {
+  if (!result.ok) return result.message
+  if (result.pulled === 0) return `${branch} is up to date`
+  return `Pulled ${count(result.pulled, 'commit')} into ${branch}`
+}

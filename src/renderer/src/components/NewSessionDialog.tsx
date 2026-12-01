@@ -131,6 +131,19 @@ export default function NewSessionDialog({
   const remoteBases = useMemo(() => bases.filter((b) => b.kind === 'remote'), [bases])
   const selected = bases.find((b) => b.ref === base)
 
+  /** Brings the base up to origin's before anything is cut from it. */
+  const [pulling, setPulling] = useState(false)
+  const [pullError, setPullError] = useState<string | null>(null)
+  const pullBase = async (): Promise<void> => {
+    if (!selected) return
+    setPulling(true)
+    setPullError(null)
+    const result = await window.maestro.repos.pull(repoId, selected.ref)
+    if (!result.ok) setPullError(result.message)
+    setBases(await window.maestro.sessions.baseOptions(repoId))
+    setPulling(false)
+  }
+
   /*
    * git allows one checkout per ref, so continuing is only on offer while nothing holds the branch.
    * The tick is dropped rather than remembered when the choice moves to a branch that is taken —
@@ -295,7 +308,18 @@ export default function NewSessionDialog({
             </optgroup>
           )}
         </select>
-        {fetching && <span className="field__hint">Fetching remote branches…</span>}
+        {selected?.incoming ? (
+          <span className="field__hint">
+            {selected.ref} is {selected.incoming} commit{selected.incoming === 1 ? '' : 's'} behind
+            origin.{' '}
+            <button className="field__hint-action" disabled={pulling} onClick={() => void pullBase()}>
+              {pulling ? 'Pulling…' : 'Pull'}
+            </button>
+          </span>
+        ) : (
+          fetching && <span className="field__hint">Fetching remote branches…</span>
+        )}
+        {pullError && <span className="field__hint field__hint--error">{pullError}</span>}
       </div>
 
       {selected && (

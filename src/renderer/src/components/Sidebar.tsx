@@ -467,6 +467,8 @@ interface SidebarProps {
   onToggleRepo: (repoId: string) => void
   onAddRepo: () => void
   onRemoveRepo: (repoId: string) => void
+  /** Fast-forwards the repo's default branch to origin's. */
+  onPullRepo: (repoId: string) => void
   /** Every listed repo's id, in the order they were dragged into. */
   onReorderRepos: (ids: string[]) => void
   onDeleteLocalFolder: (path: string) => void
@@ -625,6 +627,7 @@ export default function Sidebar({
   onToggleRepo,
   onAddRepo,
   onRemoveRepo,
+  onPullRepo,
   onReorderRepos,
   onDeleteLocalFolder,
   onRestore,
@@ -815,6 +818,14 @@ export default function Sidebar({
                 <span className="repo-head__name" data-tip={repo.path} data-tip-hint="Drag to reorder">
                   {repo.name}
                 </span>
+                <button
+                  className="icon-btn-bare repo-head__pull"
+                  onClick={() => onPullRepo(repo.id)}
+                  aria-label={`Pull ${repo.defaultBranch} in ${repo.name}`}
+                  title={`Pull ${repo.defaultBranch} from origin`}
+                >
+                  <i className="ph ph-cloud-arrow-down" />
+                </button>
                 <button
                   className="icon-btn-bare repo-head__remove"
                   onClick={() => onRemoveRepo(repo.id)}

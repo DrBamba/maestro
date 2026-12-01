@@ -12,6 +12,7 @@ import type {
   Landing,
   MergeMode,
   PrStatus,
+  PullResult,
   CheckState
 } from '@shared/types'
 import { githubEnv } from './githubAccount'
@@ -648,6 +649,7 @@ export async function status(worktreePath: string, base: Base): Promise<GitStatu
     insertions: list.reduce((sum, f) => sum + f.insertions, 0),
     deletions: list.reduce((sum, f) => sum + f.deletions, 0),
     unpushed: await unpushed(worktreePath, branch),
+    incoming: await incoming(worktreePath, branch),
     landing: await landing(worktreePath, branch, base.branch)
   }
 }
@@ -686,24 +688,94 @@ export async function branchSync(
 }
 
 /**
- * Commits on the branch that its remote copy lacks, or null when there is no remote copy. The
- * upstream when one is set, else origin's same-named branch, for a push made without -u.
+ * The branch's remote copy: its upstream when one is set, else origin's same-named branch, for a
+ * push made without -u. Not checked for existence — the counts that read it come back null instead.
  */
-async function unpushed(worktreePath: string, branch: string): Promise<number | null> {
-  const upstream = await gitOrNull(worktreePath, [
+async function remoteOf(cwd: string, branch: string): Promise<string> {
+  const upstream = await gitOrNull(cwd, [
     'rev-parse',
     '--verify',
     '--quiet',
     '--symbolic-full-name',
     `${branch}@{upstream}`
   ])
-  const remote = upstream?.trim() || `refs/remotes/origin/${branch}`
-  const counts = await gitOrNull(worktreePath, [
-    'rev-list',
-    '--count',
-    `${remote}..refs/heads/${branch}`
-  ])
+  return upstream?.trim() || `refs/remotes/origin/${branch}`
+}
+
+async function countRange(cwd: string, range: string): Promise<number | null> {
+  const counts = await gitOrNull(cwd, ['rev-list', '--count', range])
   return counts === null ? null : Number(counts.trim()) || 0
+}
+
+/** Commits on the branch that its remote copy lacks, or null when there is no remote copy. */
+async function unpushed(worktreePath: string, branch: string): Promise<number | null> {
+  return countRange(worktreePath, `${await remoteOf(worktreePath, branch)}..refs/heads/${branch}`)
+}
+
+/**
+ * Commits on the branch's remote copy that the local branch lacks — someone else's pushes, as of
+ * the last fetch. Null when there is no remote copy.
+ */
+export async function incoming(cwd: string, branch: string): Promise<number | null> {
+  return countRange(cwd, `refs/heads/${branch}..${await remoteOf(cwd, branch)}`)
+}
+
+/**
+ * Brings a local branch up to its remote copy, wherever it is checked out — or nowhere.
+ *
+ * Fast-forward whenever the branch has nothing origin lacks: `merge --ff-only` in the worktree that
+ * holds it, which keeps uncommitted files that the incoming commits do not touch, or `fetch .` onto
+ * the ref when no worktree does. A branch with commits of its own is rebased onto the remote only
+ * when `rebase` is set, and only in a clean worktree; otherwise it is left alone and said so, since
+ * rewriting the default branch's local commits is not something to do on a button press.
+ */
+export async function pullBranch(
+  repoPath: string,
+  branch: string,
+  options: { rebase: boolean }
+): Promise<PullResult> {
+  const fail = (message: string, conflicts: string[] = []): PullResult => ({
+    ok: false,
+    pulled: 0,
+    conflicts,
+    message
+  })
+  if (!(await fetchRemotes(repoPath))) {
+    return fail('Could not fetch from origin. Check the connection, then try again.')
+  }
+  const remote = await remoteOf(repoPath, branch)
+  const behind = await countRange(repoPath, `refs/heads/${branch}..${remote}`)
+  if (behind === null) return fail(`${branch} is not on origin.`)
+  if (behind === 0) return { ok: true, pulled: 0, conflicts: [], message: '' }
+  const ahead = (await countRange(repoPath, `${remote}..refs/heads/${branch}`)) ?? 0
+  const holder = (await checkedOutAt(repoPath, branch))[0]
+
+  try {
+    if (ahead === 0) {
+      if (holder) await git(holder, ['merge', '--ff-only', remote])
+      else await git(repoPath, ['fetch', '.', `${remote}:refs/heads/${branch}`])
+      return { ok: true, pulled: behind, conflicts: [], message: '' }
+    }
+    const own = `${ahead} commit${ahead === 1 ? '' : 's'}`
+    if (!options.rebase || !holder) {
+      return fail(`${branch} has ${own} origin does not. Push or merge them, then pull.`)
+    }
+    if (await hasUncommittedChanges(holder)) {
+      return fail(`${branch} has ${own} origin does not. Commit your changes, then pull.`)
+    }
+    await git(holder, ['rebase', remote])
+    return { ok: true, pulled: behind, conflicts: [], message: '' }
+  } catch (err) {
+    const stderr = err instanceof GitError ? err.stderr : String(err)
+    const list = holder ? await conflicts(holder) : []
+    if (list.length) {
+      return fail(`Rebase stopped on ${list.length} conflicted file${list.length === 1 ? '' : 's'}`, list)
+    }
+    if (/would be overwritten/.test(stderr)) {
+      return fail('Uncommitted changes touch the incoming files. Commit them, then pull.')
+    }
+    return fail(stderr.split('\n').find(Boolean) || 'Pull failed')
+  }
 }
 
 async function landing(

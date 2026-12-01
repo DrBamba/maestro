@@ -418,6 +418,8 @@ export interface GitStatus {
   ahead: number
   behind: number
   unpushed: number | null
+  /** Commits on the branch's remote copy, as of the last fetch, that it lacks; null when unpushed. */
+  incoming: number | null
   files: ChangedFile[]
   insertions: number
   deletions: number
@@ -561,6 +563,8 @@ export interface BaseOption {
   ref: string
   /** `remote` is a branch this clone has no local copy of; continuing on one creates that copy. */
   kind: 'default' | 'session' | 'branch' | 'remote'
+  /** Commits origin has on this local branch that it lacks, as of the last fetch. */
+  incoming?: number
   /** Session name when kind is 'session', otherwise the ref itself. */
   label: string
   /**
@@ -577,6 +581,16 @@ export interface MergeInput {
   sessionId: string
   mode: MergeMode
   archiveAfter: boolean
+}
+
+/** What pulling a branch from origin did. */
+export interface PullResult {
+  ok: boolean
+  /** Commits brought in; 0 when it was already up to date. */
+  pulled: number
+  /** Repo-relative paths a rebase left conflicted, when ok is false. */
+  conflicts: string[]
+  message: string
 }
 
 export interface MergeResult {
