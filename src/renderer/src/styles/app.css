@@ -489,8 +489,7 @@ select {
   display: none;
 }
 
-/* Row actions — revealed on hover or focus, and always shown on a sleeping row, where the
-   suggestion to clean it up is the whole point. */
+/* Row actions — revealed on hover or focus. */
 .session-row__actions {
   display: none;
   align-items: center;
@@ -499,15 +498,13 @@ select {
 }
 
 .session-row:hover .session-row__actions,
-.session-row:focus-within .session-row__actions,
-.session-row.is-dormant .session-row__actions {
+.session-row:focus-within .session-row__actions {
   display: inline-flex;
 }
 
 /* The timestamp gives way rather than the name being truncated further. */
 .session-row:hover .session-row__time,
-.session-row:focus-within .session-row__time,
-.session-row.is-dormant .session-row__time {
+.session-row:focus-within .session-row__time {
   display: none;
 }
 

@@ -287,7 +287,7 @@ function GroupBody({
         </span>
         <SyncMark sync={sync} />
         <span className="session-row__time">{relativeTime(session.lastActivity, now)}</span>
-        {/* Hidden until hover, except on sleeping rows where they are the point. */}
+        {/* Hidden until hover or focus. */}
         <span className="session-row__actions">
           <button
             className="session-row__action"
