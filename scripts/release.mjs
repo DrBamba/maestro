@@ -142,7 +142,21 @@ const currentId = (() => {
     return ''
   }
 })()
-const live = currentId ? readJson(join(releases, currentId, 'release.json')) : null
+// A `current` that failed to come up is not what is running: the app fell back to `last-good`.
+// Treating it as live would make rebuilding the same commit a no-op, and the button a dead end.
+const liveId = (() => {
+  let bad = []
+  try {
+    bad = readFileSync(join(releases, 'bad'), 'utf8').split('\n')
+  } catch {}
+  if (!bad.includes(currentId)) return currentId
+  try {
+    return readFileSync(join(releases, 'last-good'), 'utf8').trim()
+  } catch {
+    return ''
+  }
+})()
+const live = liveId ? readJson(join(releases, liveId, 'release.json')) : null
 const builtin = readJson(join(releases, 'builtin.json'))
 
 if (live?.commit === commit) {
