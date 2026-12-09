@@ -122,7 +122,16 @@ export default function TerminalView({
       cursorStyle: 'bar',
       scrollback: 20000,
       theme: terminalTheme(themeRef.current),
-      macOptionIsMeta: true
+      macOptionIsMeta: true,
+      // OSC 8 hyperlinks, which Claude Code prints with link text that is not the URL itself. The
+      // built-in handler confirms, then opens a blank window and sets its address afterwards — the
+      // same dead end as the web-links addon below — so it gets the same Cmd/Ctrl+click instead.
+      linkHandler: {
+        activate: (event, uri) => {
+          if (mac ? event.metaKey : event.ctrlKey) window.open(uri)
+        },
+        allowNonHttpProtocols: false
+      }
     })
     const fit = new FitAddon()
     term.loadAddon(fit)

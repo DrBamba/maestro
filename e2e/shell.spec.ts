@@ -499,6 +499,56 @@ test('Cmd/Ctrl+click on a link in a console opens it in the browser', async ({ w
   await expect.poll(opened, { timeout: 5_000 }).toEqual([url])
 })
 
+/**
+ * An OSC 8 hyperlink, the kind Claude Code prints: the text shown is not the URL, so only the
+ * escape sequence carries it.
+ */
+test('Cmd/Ctrl+click on an OSC 8 hyperlink opens it in the browser', async ({ window, app }) => {
+  await app.evaluate(({ shell }) => {
+    const opened: string[] = []
+    ;(globalThis as unknown as { opened: string[] }).opened = opened
+    shell.openExternal = async (url: string) => {
+      opened.push(url)
+    }
+  })
+  const opened = (): Promise<string[]> =>
+    app.evaluate(() => (globalThis as unknown as { opened: string[] }).opened)
+
+  await createSession(window, 'osc8 links')
+  await window.click('.tab:has-text("Console")')
+  await expect.poll(() => activeClass(window), { timeout: 15_000 }).toContain('xterm-helper-textarea')
+
+  const url = 'https://example.com/maestro-osc8'
+  await window.keyboard.type(
+    `clear; for i in $(seq 1 12); do printf '\\e]8;;${url}\\e\\\\click here please\\e]8;;\\e\\\\\\n'; done`
+  )
+  await window.keyboard.press('Enter')
+
+  const screen = window.locator('.xterm-screen:visible')
+  const box = (await screen.boundingBox())!
+  const at = { x: box.x + 8, y: box.y + 100 }
+  await expect
+    .poll(
+      async () => {
+        await window.mouse.move(box.x + box.width - 8, box.y + box.height - 8)
+        await window.mouse.move(at.x, at.y)
+        return screen.evaluate((el) => !!el.closest('.xterm-cursor-pointer'))
+      },
+      { timeout: 15_000 }
+    )
+    .toBe(true)
+
+  await window.mouse.click(at.x, at.y)
+  await window.waitForTimeout(300)
+  expect(await opened()).toEqual([])
+
+  const modifier = process.platform === 'darwin' ? 'Meta' : 'Control'
+  await window.keyboard.down(modifier)
+  await window.mouse.click(at.x, at.y)
+  await window.keyboard.up(modifier)
+  await expect.poll(opened, { timeout: 5_000 }).toEqual([url])
+})
+
 test('a second console is its own shell, and the first one keeps its scrollback', async ({
   window
 }) => {
