@@ -198,9 +198,10 @@ checkout it was built from, wherever you cloned it.
 
 The button appears a moment after `main` moves: Maestro watches the file git writes for that ref,
 and re-checks every minute in case a watch misses one. `main` moving locally — an agent merging, a
-`git pull` — is what it reads. It also fetches `origin` at launch and every five minutes, and
-fast-forwards `main` when it can, so an update pushed from one computer is offered on the others. Turn
-off **Fetch Maestro's own repository every five minutes** in Settings to follow only the local `main`.
+`git pull` — is what it reads. It also fetches `origin` at launch, every five minutes and when the
+button is pressed, and fast-forwards `main` when it can, so an update pushed from one computer is
+offered on the others. Turn off **Fetch Maestro's own repository every five minutes** in Settings to
+follow only the local `main`.
 
 Nothing is applied until the button is pressed. A failed build says whether it failed to build or
 failed its tests, and offers the log and a retry. `npm run release` is the same pipeline from a

@@ -25,6 +25,9 @@ const POLL_MS = Number(process.env.MAESTRO_UPDATE_POLL_MS) || 60_000
 /** How often the repository is fetched, unless the setting is off. */
 const FETCH_MS = Number(process.env.MAESTRO_UPDATE_FETCH_MS) || 5 * 60_000
 
+/** How long a press waits for the remote before building the `main` it already has. */
+const PRESS_FETCH_MS = 15_000
+
 /** Where the next window finds the note that it is an update. */
 export const UPDATED_KEY = 'app:updated'
 
@@ -73,7 +76,10 @@ class Updater {
   private watchedRepo = ''
   private poll: NodeJS.Timeout | null = null
   private fetchTimer: NodeJS.Timeout | null = null
-  private fetching = false
+  /** The fetch under way, shared by whoever asks for one meanwhile. */
+  private fetching: Promise<void> | null = null
+  /** Set while a press waits on the remote, before the build starts; calling it ends the wait. */
+  private endWait: (() => void) | null = null
   private nudge: NodeJS.Timeout | null = null
   private deadline: NodeJS.Timeout | null = null
   private options: UpdaterOptions | null = null
@@ -128,6 +134,10 @@ class Updater {
     if (this.poll) clearInterval(this.poll)
     if (this.fetchTimer) clearInterval(this.fetchTimer)
     if (this.nudge) clearTimeout(this.nudge)
+    if (this.endWait) {
+      this.cancelled = true
+      this.endWait()
+    }
     this.killBuild()
   }
 
@@ -172,10 +182,17 @@ class Updater {
    * `main` would do. A `main` that has moved locally is left alone; its own commits are already
    * ahead of the remote's.
    */
-  private async fetchRemote(): Promise<void> {
+  private fetchRemote(): Promise<void> {
+    if (this.fetching) return this.fetching
     const repo = this.live()?.repo
-    if (!repo || store.preferences.remoteUpdates === false || this.fetching || this.child) return
-    this.fetching = true
+    if (!repo || store.preferences.remoteUpdates === false || this.child) return Promise.resolve()
+    this.fetching = this.pullMain(repo).finally(() => {
+      this.fetching = null
+    })
+    return this.fetching
+  }
+
+  private async pullMain(repo: string): Promise<void> {
     try {
       await exec('git', ['-C', repo, 'fetch', '--quiet', 'origin', 'main'], { timeout: 120_000 })
       await landOnBase(repo, 'main', 'origin/main')
@@ -184,8 +201,6 @@ class Updater {
       // No remote, no network, nothing to fast-forward: all normal, and all the button can say is
       // that there is no update.
       console.log(`[maestro] fetch for updates: ${err instanceof Error ? err.message : String(err)}`)
-    } finally {
-      this.fetching = false
     }
   }
 
@@ -234,7 +249,7 @@ class Updater {
   }
 
   private async refresh(): Promise<void> {
-    if (!this.releases || this.child || this.deadline) return
+    if (!this.releases || this.child || this.endWait || this.deadline) return
     // One at a time, but a press during one must not be lost: run again once it is done.
     if (this.refreshing) {
       this.again = true
@@ -249,6 +264,8 @@ class Updater {
       this.wanted = false
 
       const ahead = await this.ahead()
+      // Pressed meanwhile: the build's own status stands.
+      if (this.child || this.endWait) return
       this.aheadAt = ahead?.commit ?? ''
       if (this.status.state === 'failed' && this.aheadAt === this.failedAt) return
 
@@ -278,7 +295,7 @@ class Updater {
         return
       case 'available':
       case 'failed':
-        this.build()
+        void this.build()
         return
       case 'restart':
         this.options?.restart()
@@ -288,9 +305,11 @@ class Updater {
 
   /** Stops a build before it publishes. The button goes back to offering the update. */
   private cancel(): void {
-    if (!this.child || this.status.state !== 'building' || this.status.step === 'publish') return
+    if (this.status.state !== 'building' || this.status.step === 'publish') return
+    if (!this.child && !this.endWait) return
     this.cancelled = true
     this.wanted = false
+    this.endWait?.()
     this.killBuild()
   }
 
@@ -308,8 +327,13 @@ class Updater {
     }
   }
 
-  /** Runs the release script for `main`, then applies what it publishes. */
-  private build(): void {
+  /**
+   * Fetches, runs the release script for `main`, then applies what it publishes. Without the fetch
+   * it would build a `main` up to `FETCH_MS` old, and the relaunch would find the rest of the
+   * remote's commits and offer a second update straight away.
+   */
+  private async build(): Promise<void> {
+    if (this.child || this.endWait) return
     const repo = this.live()?.repo
     const fail = (message: string, at = this.aheadAt): void => {
       this.wanted = false
@@ -325,6 +349,20 @@ class Updater {
     this.wanted = true
     this.cancelled = false
     this.setStatus({ state: 'building', step: 'build' })
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, PRESS_FETCH_MS)
+      this.endWait = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+      void this.fetchRemote().then(this.endWait)
+    })
+    this.endWait = null
+    if (this.cancelled) {
+      this.cancelled = false
+      return void this.refresh()
+    }
+
     const log = createWriteStream(this.logFile())
     const args = [script, '--ref', 'main']
     if (store.preferences.skipUpdateTests) args.push('--no-tests')

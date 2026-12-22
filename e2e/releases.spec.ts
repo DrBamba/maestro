@@ -11,18 +11,18 @@ import { test, expect } from './fixtures'
  * here are this checkout's own `out/`, with the window changed in a way a test can see.
  */
 
-test.use({
-  appEnv: {
-    MAESTRO_RELEASES: '1',
-    MAESTRO_WINDOW_DEADLINE_MS: '4000',
-    MAESTRO_NO_RELAUNCH: '1',
-    // Away from the checkout that built `out/`, so its `main` moving cannot offer a real update.
-    MAESTRO_SOURCE_REPO: '',
-    // Deliberately slower than the tests wait: what notices `main` moving is the watch on its ref.
-    MAESTRO_UPDATE_POLL_MS: '120000',
-    MAESTRO_UPDATE_FETCH_MS: '2000'
-  }
-})
+const APP_ENV = {
+  MAESTRO_RELEASES: '1',
+  MAESTRO_WINDOW_DEADLINE_MS: '4000',
+  MAESTRO_NO_RELAUNCH: '1',
+  // Away from the checkout that built `out/`, so its `main` moving cannot offer a real update.
+  MAESTRO_SOURCE_REPO: '',
+  // Deliberately slower than the tests wait: what notices `main` moving is the watch on its ref.
+  MAESTRO_UPDATE_POLL_MS: '120000',
+  MAESTRO_UPDATE_FETCH_MS: '2000'
+}
+
+test.use({ appEnv: APP_ENV })
 
 async function createSession(window: Page, name: string): Promise<void> {
   await window.click('[aria-label="New session in demo-api"]')
@@ -240,7 +240,13 @@ renameSync(join(releases, 'current.partial'), join(releases, 'current'))
 console.log('release: published ' + id)
 `
 
-async function scratchRepo(profileDir: string): Promise<{ repo: string; commit: (msg: string) => string }> {
+interface Scratch {
+  repo: string
+  git: (...args: string[]) => string
+  commit: (msg: string) => string
+}
+
+async function scratchRepo(profileDir: string): Promise<Scratch> {
   const repo = join(profileDir, 'maestro-src')
   await mkdir(join(repo, 'scripts'), { recursive: true })
   await writeFile(join(repo, 'scripts', 'release.mjs'), RELEASE_STUB)
@@ -256,6 +262,22 @@ async function scratchRepo(profileDir: string): Promise<{ repo: string; commit: 
     return git('rev-parse', 'HEAD')
   }
   return { repo, git, commit }
+}
+
+/** Gives the scratch repo a remote, and returns git in another clone that pushes to it. */
+function otherComputer(profileDir: string, scratch: Scratch): Scratch['git'] {
+  const origin = join(profileDir, 'origin.git')
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin])
+  scratch.git('remote', 'add', 'origin', origin)
+  scratch.git('push', '-q', 'origin', 'main')
+
+  const elsewhere = join(profileDir, 'elsewhere')
+  execFileSync('git', ['clone', '-q', origin, elsewhere])
+  const there = (...args: string[]): string =>
+    execFileSync('git', ['-C', elsewhere, ...args], { encoding: 'utf8' }).trim()
+  there('config', 'user.email', 't@t')
+  there('config', 'user.name', 't')
+  return there
 }
 
 function isAlive(pid: number): boolean {
@@ -386,18 +408,7 @@ test('a commit pushed to the remote is offered here, unless the setting is off',
 }) => {
   const scratch = await runFromScratchRepo(window, profileDir)
 
-  // A remote, and somewhere else that pushes to it.
-  const origin = join(profileDir, 'origin.git')
-  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin])
-  scratch.git('remote', 'add', 'origin', origin)
-  scratch.git('push', '-q', 'origin', 'main')
-
-  const elsewhere = join(profileDir, 'elsewhere')
-  const there = (...args: string[]): string =>
-    execFileSync('git', ['-C', elsewhere, ...args], { encoding: 'utf8' }).trim()
-  execFileSync('git', ['clone', '-q', origin, elsewhere])
-  there('config', 'user.email', 't@t')
-  there('config', 'user.name', 't')
+  const there = otherComputer(profileDir, scratch)
   there('commit', '-q', '--allow-empty', '-m', 'landed on the remote')
   there('push', '-q', 'origin', 'main')
 
@@ -422,4 +433,34 @@ test('a commit pushed to the remote is offered here, unless the setting is off',
 
   await toggleFetching()
   await expect(window.locator('.sidebar__update-note')).toHaveText('2 changes', { timeout: 30_000 })
+})
+
+test.describe('between fetches', () => {
+  // Never within the test: only the press itself can find what was pushed.
+  test.use({ appEnv: { ...APP_ENV, MAESTRO_UPDATE_FETCH_MS: '600000' } })
+
+  test('one press takes everything pushed so far, not just what was offered', async ({
+    window,
+    profileDir
+  }) => {
+    const scratch = await runFromScratchRepo(window, profileDir)
+    scratch.commit('offered')
+    await expect(window.locator('.sidebar__update-note')).toHaveText('1 change', { timeout: 20_000 })
+
+    const there = otherComputer(profileDir, scratch)
+    there('commit', '-q', '--allow-empty', '-m', 'pushed since the last fetch')
+    there('push', '-q', 'origin', 'main')
+    const latest = there('rev-parse', 'HEAD')
+
+    await updateButton(window).click()
+    await expect.poll(() => hasBuilt(window).catch(() => false), { timeout: 30_000 }).toBe(true)
+    await window.waitForSelector('.sidebar__scroll', { timeout: 20_000 })
+
+    const current = await readFile(join(profileDir, 'releases', 'current'), 'utf8')
+    const stamp = JSON.parse(
+      await readFile(join(profileDir, 'releases', current.trim(), 'release.json'), 'utf8')
+    )
+    expect(stamp.commit).toBe(latest)
+    await expect(window.locator('.sidebar__update')).toHaveCount(0)
+  })
 })
