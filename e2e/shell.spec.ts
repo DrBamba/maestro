@@ -1397,7 +1397,7 @@ test('About says which Maestro this is and where it keeps things', async ({ wind
   await expect(row('Running')).toContainText('Custom profile')
   await expect(row('Worktrees')).toContainText('worktrees')
 
-  await dialog.locator('.modal__actions .btn').click()
+  await dialog.getByRole('button', { name: 'Done' }).click()
   await expect(window.locator('.modal')).toHaveCount(0)
 })
 

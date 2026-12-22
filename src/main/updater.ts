@@ -76,8 +76,8 @@ class Updater {
   private watchedRepo = ''
   private poll: NodeJS.Timeout | null = null
   private fetchTimer: NodeJS.Timeout | null = null
-  /** The fetch under way, shared by whoever asks for one meanwhile. */
-  private fetching: Promise<void> | null = null
+  /** The fetch under way, shared by whoever asks for one meanwhile. Resolves to what went wrong. */
+  private fetching: Promise<string> | null = null
   /** Set while a press waits on the remote, before the build starts; calling it ends the wait. */
   private endWait: (() => void) | null = null
   private nudge: NodeJS.Timeout | null = null
@@ -86,6 +86,7 @@ class Updater {
 
   start(options: UpdaterOptions): void {
     ipcMain.handle('update:status', () => this.status)
+    ipcMain.handle('update:check', () => this.check())
     ipcMain.on('update:press', () => this.press())
     ipcMain.on('update:cancel', () => this.cancel())
     ipcMain.on('update:log', () => void shell.openPath(this.logFile()))
@@ -176,31 +177,59 @@ class Updater {
   }
 
   /**
-   * Brings the repository's `main` up to date with the remote, unless the setting is off.
+   * Check for updates was pressed. Asks the remote even with the setting off, which only governs
+   * fetching unasked. Resolves to what went wrong, or ''; what was found arrives as the status.
+   */
+  private async check(): Promise<string> {
+    if (!this.releases) return 'Only the installed app can update.'
+    if (!this.live()?.repo) return 'This build cannot update itself. Run npm run install-stable once.'
+    const problem = await this.fetchRemote(true)
+    // A failed fetch skips this, and `main` may still have moved locally.
+    if (problem) await this.refresh()
+    return problem
+  }
+
+  /**
+   * Brings the repository's `main` up to date with the remote, unless the setting is off. `asked`
+   * is the user wanting it now, whatever the setting says. Resolves to what went wrong, or ''.
    *
    * A fast-forward only, and only from a clean worktree — exactly what a `git pull` on an untouched
    * `main` would do. A `main` that has moved locally is left alone; its own commits are already
    * ahead of the remote's.
    */
-  private fetchRemote(): Promise<void> {
+  private fetchRemote(asked = false): Promise<string> {
     if (this.fetching) return this.fetching
     const repo = this.live()?.repo
-    if (!repo || store.preferences.remoteUpdates === false || this.child) return Promise.resolve()
+    const allowed = asked || store.preferences.remoteUpdates !== false
+    if (!repo || !allowed || this.child) return Promise.resolve('')
     this.fetching = this.pullMain(repo).finally(() => {
       this.fetching = null
     })
     return this.fetching
   }
 
-  private async pullMain(repo: string): Promise<void> {
+  private async pullMain(repo: string): Promise<string> {
     try {
       await exec('git', ['-C', repo, 'fetch', '--quiet', 'origin', 'main'], { timeout: 120_000 })
-      await landOnBase(repo, 'main', 'origin/main')
+      const landed = await landOnBase(repo, 'main', 'origin/main')
       await this.refresh()
+      if (landed.ok || (await this.hasRemoteMain(repo))) return ''
+      return 'Could not fast-forward main. Pull it by hand, then check again.'
     } catch (err) {
       // No remote, no network, nothing to fast-forward: all normal, and all the button can say is
       // that there is no update.
       console.log(`[maestro] fetch for updates: ${err instanceof Error ? err.message : String(err)}`)
+      return 'Could not fetch origin. Check your connection, then try again.'
+    }
+  }
+
+  /** Whether `main` already holds everything on the remote, so not landing it lost nothing. */
+  private async hasRemoteMain(repo: string): Promise<boolean> {
+    try {
+      await exec('git', ['-C', repo, 'merge-base', '--is-ancestor', 'origin/main', 'main'])
+      return true
+    } catch {
+      return false
     }
   }
 

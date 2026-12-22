@@ -331,6 +331,8 @@ const api = {
   update: {
     status: (): Promise<UpdateStatus> => ipcRenderer.invoke('update:status'),
     onStatus: (cb: (status: UpdateStatus) => void) => subscribe<UpdateStatus>('update:status', cb),
+    /** Asks the remote now. Resolves to what went wrong, or ''; a find arrives through `onStatus`. */
+    check: (): Promise<string> => ipcRenderer.invoke('update:check'),
     /** Does whatever the button currently offers: build and apply, apply, or restart. */
     press: (): void => ipcRenderer.send('update:press'),
     /** Stops a build before it publishes. */

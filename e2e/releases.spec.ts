@@ -463,4 +463,39 @@ test.describe('between fetches', () => {
     expect(stamp.commit).toBe(latest)
     await expect(window.locator('.sidebar__update')).toHaveCount(0)
   })
+
+  test('Check for updates asks the remote at once, even with fetching off', async ({
+    window,
+    profileDir
+  }) => {
+    const scratch = await runFromScratchRepo(window, profileDir)
+    const there = otherComputer(profileDir, scratch)
+    await window.click('[aria-label="Settings"]')
+    await window.click('[aria-label="Fetch updates from the remote"]')
+    await window.keyboard.press('Escape')
+
+    await window.click('[aria-label="About"]')
+    const about = window.getByRole('dialog', { name: 'About Maestro' })
+    const check = about.getByRole('button', { name: 'Check for updates' })
+    const result = about.getByRole('status')
+    await check.click()
+    await expect(result).toHaveText('No updates.', { timeout: 20_000 })
+
+    there('commit', '-q', '--allow-empty', '-m', 'pushed just now')
+    there('push', '-q', 'origin', 'main')
+    await check.click()
+    await expect(result).toHaveText('1 change available.', { timeout: 20_000 })
+    await expect(updateButton(window)).toBeVisible()
+
+    // A main of its own that the remote cannot fast-forward is a problem, not "No updates".
+    scratch.commit('only here')
+    there('commit', '-q', '--allow-empty', '-m', 'only there')
+    there('push', '-q', 'origin', 'main')
+    await check.click()
+    await expect(result).toContainText('Could not fast-forward', { timeout: 20_000 })
+
+    scratch.git('remote', 'set-url', 'origin', join(profileDir, 'gone.git'))
+    await check.click()
+    await expect(result).toContainText('Could not fetch', { timeout: 20_000 })
+  })
 })

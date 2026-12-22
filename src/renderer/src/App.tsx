@@ -1209,6 +1209,7 @@ export default function App(): React.JSX.Element {
           worktreeRoot={worktreeRoot}
           localRoot={localRoot}
           home={home}
+          update={update}
           onClose={() => setOverlay(null)}
         />
       )}
