@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { GITIGNORE_TEMPLATES, type GitignoreTemplate, type NewRepoOptions } from '@shared/types'
+import { GITIGNORE_TEMPLATES, type CloneProgress, type GitignoreTemplate, type NewRepoOptions } from '@shared/types'
 import { homeRelative } from '../lib/format'
 import GithubAccountField from './GithubAccountField'
 import Modal from './Modal'
@@ -83,6 +83,7 @@ export default function AddRepoDialog({
   const [reposBy, setReposBy] = useState<Record<string, string[] | null>>({})
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState<CloneProgress | null>(null)
   const sourceRef = useRef<HTMLInputElement>(null)
   const pathRef = useRef<HTMLInputElement>(null)
   const newPathRef = useRef<HTMLInputElement>(null)
@@ -95,6 +96,8 @@ export default function AddRepoDialog({
   }, [])
 
   useEffect(loadAccounts, [loadAccounts])
+
+  useEffect(() => window.maestro.repos.onCloneProgress(setProgress), [])
 
   const reposKey = login ?? ''
   useEffect(() => {
@@ -128,6 +131,7 @@ export default function AddRepoDialog({
   const submit = async (): Promise<void> => {
     if (!ready || busy) return
     setBusy(true)
+    setProgress(null)
     setError(null)
     const err =
       mode === 'existing'
@@ -145,6 +149,7 @@ export default function AddRepoDialog({
             })
           : await onClone(source.trim(), parent.trim(), login)
     setBusy(false)
+    setProgress(null)
     if (err) setError(err)
   }
 
@@ -359,7 +364,7 @@ export default function AddRepoDialog({
         </button>
         <button className="btn btn--primary" onClick={() => void submit()} disabled={!ready || busy}>
           {busy ? <span className="spinner" /> : <i className={`ph ${action.icon}`} style={{ fontSize: 15 }} />}
-          {action.label}
+          {busy && progress ? `${progress.phase} ${progress.percent}%` : action.label}
         </button>
       </div>
     </Modal>

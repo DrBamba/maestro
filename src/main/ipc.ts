@@ -409,8 +409,10 @@ export function registerIpc(): void {
 
   ipcMain.handle(
     'repo:clone',
-    async (_e, source: string, parent: string, login: string | null): Promise<{ repo?: Repo; error?: string }> => {
-      const added = await cloneRepo(source, parent, login)
+    async (e, source: string, parent: string, login: string | null): Promise<{ repo?: Repo; error?: string }> => {
+      const added = await cloneRepo(source, parent, login, (progress) => {
+        if (!e.sender.isDestroyed()) e.sender.send('repo:cloneProgress', progress)
+      })
       if ('error' in added) return { error: added.error }
       pushSessions()
       return { repo: added }

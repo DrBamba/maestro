@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
-import type { AccountGuess, GithubAccounts } from '@shared/types'
+import type { AccountGuess, CloneProgress, GithubAccounts } from '@shared/types'
 
 const exec = promisify(execFile)
 
@@ -296,15 +296,62 @@ export function cloneName(source: string): string {
     .replace(/\.git$/, '')
 }
 
+const PHASES: Record<string, CloneProgress['phase']> = {
+  'Receiving objects': 'Downloading',
+  'Resolving deltas': 'Unpacking',
+  'Updating files': 'Checking out'
+}
+
+/** Reads one `git clone --progress` line, e.g. `Receiving objects:  45% (450/1000)`. */
+export function parseCloneProgress(line: string): CloneProgress | null {
+  const m = line.match(/^(Receiving objects|Resolving deltas|Updating files):\s+(\d+)%/)
+  return m ? { phase: PHASES[m[1]], percent: Number(m[2]) } : null
+}
+
 /**
  * Clones as `login`, through the same per-request helper the repo keeps afterwards, so a private
  * repo is fetched with that account's token instead of whatever the keychain answers first.
+ *
+ * `--progress` makes git report phases even without a terminal; those lines go to `onProgress`
+ * and are kept out of the stderr a failure carries, which callers mine for `fatal:` lines.
  */
-export async function cloneAs(source: string, dest: string, login: string | null): Promise<void> {
-  if (login !== null && !LOGIN.test(login)) throw new Error(`Not a GitHub login: ${login}`)
+export function cloneAs(
+  source: string,
+  dest: string,
+  login: string | null,
+  onProgress?: (progress: CloneProgress) => void
+): Promise<void> {
+  if (login !== null && !LOGIN.test(login)) return Promise.reject(new Error(`Not a GitHub login: ${login}`))
   const helper = login ? ['-c', `${HELPER_KEY}=`, '-c', `${HELPER_KEY}=${helperFor(login)}`] : []
-  await exec('git', [...helper, 'clone', '--', cloneUrl(source), dest], {
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', [...helper, 'clone', '--progress', '--', cloneUrl(source), dest], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      stdio: ['ignore', 'ignore', 'pipe']
+    })
+    let stderr = ''
+    let pending = ''
+    let last = ''
+    child.stderr!.on('data', (chunk: Buffer) => {
+      // Progress redraws its line with \r; anything else ends in \n.
+      const lines = (pending + chunk.toString()).split(/[\r\n]/)
+      pending = lines.pop()!
+      for (const line of lines) {
+        const progress = parseCloneProgress(line)
+        if (!progress) {
+          if (line.trim() && !/^remote: .*\d+%/.test(line)) stderr += line + '\n'
+          continue
+        }
+        const key = `${progress.phase}${progress.percent}`
+        if (key !== last) onProgress?.(progress)
+        last = key
+      }
+    })
+    child.on('error', reject)
+    child.on('close', (code) => {
+      stderr += pending
+      if (code === 0) resolve()
+      else reject(Object.assign(new Error(`git clone exited with ${code}`), { stderr }))
+    })
   })
 }
 

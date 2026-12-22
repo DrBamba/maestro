@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type {
+  CloneProgress,
   AgentStateEvent,
   AgentStatus,
   DisposeOptions,
@@ -156,6 +157,8 @@ const api = {
     /** Clones into `parent` and adds the repo, recording `login` as its account. */
     clone: (source: string, parent: string, login: string | null): Promise<{ repo?: Repo; error?: string }> =>
       ipcRenderer.invoke('repo:clone', source, parent, login),
+    /** Phase and percent of the clone in flight. */
+    onCloneProgress: (cb: (progress: CloneProgress) => void) => subscribe<CloneProgress>('repo:cloneProgress', cb),
     /** gh's logged-in accounts, or null when gh is missing. */
     githubAccounts: (): Promise<{ login: string; active: boolean }[] | null> =>
       ipcRenderer.invoke('github:accounts'),

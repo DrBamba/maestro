@@ -43,6 +43,12 @@ export interface RunScript {
   command: string
 }
 
+/** How far a clone has got: git's own phase line, reduced to one word and a percent. */
+export interface CloneProgress {
+  phase: 'Downloading' | 'Unpacking' | 'Checking out'
+  percent: number
+}
+
 export interface Repo {
   id: string
   /** Display name — the repo directory's basename. */

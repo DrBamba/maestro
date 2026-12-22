@@ -4,6 +4,7 @@ import { rm, access, cp, readdir, mkdir, stat, realpath } from 'node:fs/promises
 import { randomUUID } from 'node:crypto'
 import { app } from 'electron'
 import type {
+  CloneProgress,
   ArchivePlan,
   ArchiveResult,
   ClaudeLaunch,
@@ -485,14 +486,15 @@ export async function importWorktree(path: string): Promise<CreateResult> {
 export async function cloneRepo(
   source: string,
   parent: string,
-  login: string | null
+  login: string | null,
+  onProgress?: (progress: CloneProgress) => void
 ): Promise<Repo | { error: string }> {
   if (!source.trim()) return { error: 'Which repository?' }
   const dest = join(expandHome(parent || '~'), cloneName(source))
   if (await access(dest).then(() => true, () => false)) return { error: `${dest} already exists.` }
   try {
     await mkdir(expandHome(parent || '~'), { recursive: true })
-    await cloneAs(source, dest, login)
+    await cloneAs(source, dest, login, onProgress)
   } catch (err) {
     const stderr = (err as { stderr?: string }).stderr?.trim()
     const reason = stderr?.split('\n').filter((l) => l.startsWith('fatal:') || l.startsWith('remote:')).pop()
