@@ -22,7 +22,7 @@ const WINDOW_DEADLINE_MS = Number(process.env.MAESTRO_WINDOW_DEADLINE_MS) || 30_
  * watch misses — a packed ref, a filesystem that does not report, a release published elsewhere.
  */
 const POLL_MS = Number(process.env.MAESTRO_UPDATE_POLL_MS) || 60_000
-/** How often the repository is fetched, when the setting asks for it. */
+/** How often the repository is fetched, unless the setting is off. */
 const FETCH_MS = Number(process.env.MAESTRO_UPDATE_FETCH_MS) || 5 * 60_000
 
 /** Where the next window finds the note that it is an update. */
@@ -166,7 +166,7 @@ class Updater {
   }
 
   /**
-   * Brings the repository's `main` up to date with the remote, when the setting asks for it.
+   * Brings the repository's `main` up to date with the remote, unless the setting is off.
    *
    * A fast-forward only, and only from a clean worktree — exactly what a `git pull` on an untouched
    * `main` would do. A `main` that has moved locally is left alone; its own commits are already
@@ -174,7 +174,7 @@ class Updater {
    */
   private async fetchRemote(): Promise<void> {
     const repo = this.live()?.repo
-    if (!repo || !store.preferences.remoteUpdates || this.fetching || this.child) return
+    if (!repo || store.preferences.remoteUpdates === false || this.fetching || this.child) return
     this.fetching = true
     try {
       await exec('git', ['-C', repo, 'fetch', '--quiet', 'origin', 'main'], { timeout: 120_000 })

@@ -30,7 +30,7 @@ export default function SettingsDialog({
   const auto = preferences.permissionMode === 'auto'
   const theme = preferences.theme ?? 'dark'
   const chime = preferences.chime === true
-  const remote = preferences.remoteUpdates === true
+  const remote = preferences.remoteUpdates !== false
   const skipTests = preferences.skipUpdateTests === true
   const repoLimit = preferences.repoPickerLimit ?? DEFAULT_REPO_PICKER_LIMIT
   // A draft, so the field can be cleared mid-edit; only a whole number of at least 1 is saved.
@@ -153,7 +153,7 @@ export default function SettingsDialog({
         <button
           className="checkbox"
           aria-label="Fetch updates from the remote"
-          onClick={() => onChange({ remoteUpdates: remote ? undefined : true })}
+          onClick={() => onChange({ remoteUpdates: !remote })}
         >
           <span className={`checkbox__box${remote ? ' is-on' : ''}`}>
             {remote && <i className="ph ph-check" />}

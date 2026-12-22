@@ -380,7 +380,7 @@ test('an update finishing while a dialog is open waits for it to close', async (
   await expect.poll(() => hasBuilt(window).catch(() => false), { timeout: 20_000 }).toBe(true)
 })
 
-test('with the setting on, a commit pushed to the remote is offered here', async ({
+test('a commit pushed to the remote is offered here, unless the setting is off', async ({
   window,
   profileDir
 }) => {
@@ -401,16 +401,25 @@ test('with the setting on, a commit pushed to the remote is offered here', async
   there('commit', '-q', '--allow-empty', '-m', 'landed on the remote')
   there('push', '-q', 'origin', 'main')
 
-  // Nothing here knows about it yet.
-  await window.waitForTimeout(3000)
-  await expect(window.locator('.sidebar__update')).toHaveCount(0)
-
-  await window.click('[aria-label="Settings"]')
-  await window.click('[aria-label="Fetch updates from the remote"]')
-  await window.keyboard.press('Escape')
-
   await expect(updateButton(window)).toBeVisible({ timeout: 30_000 })
   await expect(window.locator('.sidebar__update-note')).toHaveText('1 change')
   // Fast-forwarded rather than left behind, so the build and the repo agree on what main is.
-  expect(scratch.git('rev-parse', 'main')).toBe(there('rev-parse', 'HEAD'))
+  const offered = there('rev-parse', 'HEAD')
+  expect(scratch.git('rev-parse', 'main')).toBe(offered)
+
+  const toggleFetching = async (): Promise<void> => {
+    await window.click('[aria-label="Settings"]')
+    await window.click('[aria-label="Fetch updates from the remote"]')
+    await window.keyboard.press('Escape')
+  }
+
+  // Off: the next push goes unnoticed, past the two-second fetch rhythm set above.
+  await toggleFetching()
+  there('commit', '-q', '--allow-empty', '-m', 'landed while off')
+  there('push', '-q', 'origin', 'main')
+  await window.waitForTimeout(5000)
+  expect(scratch.git('rev-parse', 'main')).toBe(offered)
+
+  await toggleFetching()
+  await expect(window.locator('.sidebar__update-note')).toHaveText('2 changes', { timeout: 30_000 })
 })
