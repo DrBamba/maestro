@@ -336,31 +336,34 @@ test.describe('pick mode', () => {
     await openFile(app, 'routes.py', 'ROUTES')
 
     // 0. Code selected: ⌘⇧C comments on the selection, no picking.
-    // A double-click on `ROUTES`, which selects the word.
-    const word = await inGuest<{ x: number; y: number }>(
-      app,
-      `(() => {
-        const span = [...document.querySelectorAll('.editor-instance .view-line span span')].find((n) => n.textContent.includes('ROUTES'))
-        const node = span.firstChild
-        const range = document.createRange()
-        const at = node.textContent.indexOf('ROUTES')
-        range.setStart(node, at)
-        range.setEnd(node, at + 6)
-        const r = range.getBoundingClientRect()
-        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
-      })()`
-    )
-    await app.evaluate(({ webContents }, { x, y }) => {
-      const g = webContents.getAllWebContents().find((c) => c.getType() === 'webview')!
-      g.focus()
-      for (const clickCount of [1, 2]) {
-        g.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount })
-        g.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount })
-      }
-    }, word)
-    await expect
-      .poll(() => inGuest<number>(app, `document.querySelectorAll('.editor-instance .selected-text').length`))
-      .toBeGreaterThan(0)
+    // A double-click on `ROUTES`, which selects the word. Again until it does: on a loaded machine
+    // the first can land while the editor is still laying the file out.
+    const selectWord = async (): Promise<number> => {
+      const word = await inGuest<{ x: number; y: number }>(
+        app,
+        `(() => {
+          const span = [...document.querySelectorAll('.editor-instance .view-line span span')].find((n) => n.textContent.includes('ROUTES'))
+          const node = span.firstChild
+          const range = document.createRange()
+          const at = node.textContent.indexOf('ROUTES')
+          range.setStart(node, at)
+          range.setEnd(node, at + 6)
+          const r = range.getBoundingClientRect()
+          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
+        })()`
+      )
+      await app.evaluate(({ webContents }, { x, y }) => {
+        const g = webContents.getAllWebContents().find((c) => c.getType() === 'webview')!
+        g.focus()
+        for (const clickCount of [1, 2]) {
+          g.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount })
+          g.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount })
+        }
+      }, word)
+      await pause(300)
+      return inGuest<number>(app, `document.querySelectorAll('.editor-instance .selected-text').length`)
+    }
+    await expect.poll(selectWord, { timeout: 20_000 }).toBeGreaterThan(0)
     await type(app, { key: 'C', modifiers: [mod, 'shift'] })
     await expect
       .poll(() => inGuest<number>(app, `document.querySelectorAll('.review-widget').length`), { timeout: 15_000 })
