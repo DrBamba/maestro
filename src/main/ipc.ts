@@ -36,6 +36,8 @@ import * as git from './git'
 import { ptys } from './pty'
 import { agentStates, installHooks } from './agentState'
 import { codeServer } from './codeServer'
+import { noteClaudeInput, reviewEndpoint, startPick } from './review'
+import { cancelAllPicks } from './picker'
 import { listConversations } from './claudeHistory'
 import { profile, sourceLabel, type Profile } from './profile'
 import { titleWatcher } from './autoTitle'
@@ -960,6 +962,7 @@ export function registerIpc(): void {
     ptys.write(id, data)
     const owner = ptys.ownerOf(id)
     if (!owner || owner.kind !== 'claude') return
+    noteClaudeInput(owner.sessionId, data)
     const now = Date.now()
     if (now - (lastTyped.get(owner.sessionId) ?? 0) < 60_000) return
     lastTyped.set(owner.sessionId, now)
@@ -998,6 +1001,18 @@ export function registerIpc(): void {
   })
 
   // ── editor ──────────────────────────────────────────────────────────────────
+  // Review comments pasted into a session's Claude: the window brings that Claude forward.
+  reviewEndpoint.setDeliveredHandler((sessionId) => broadcast('review:delivered', sessionId))
+
+  // Pick mode from the shell's button: the next click in this session's editor is commented on.
+  ipcMain.handle('review:pick', (_e, sessionId: string) => {
+    const session = store.session(sessionId)
+    if (!session) return { error: 'Session not found.' }
+    return startPick(session.worktreePath)
+  })
+  // Esc pressed in the shell rather than the editor.
+  ipcMain.on('review:cancelPick', () => cancelAllPicks())
+
   ipcMain.handle(
     'editor:codeServer',
     async (_e, sessionId: string): Promise<CodeServerInfo & { folderUrl: string | null }> => {

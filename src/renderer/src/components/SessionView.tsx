@@ -336,6 +336,29 @@ export default function SessionView({
     return false
   })
 
+  // Esc in the shell ends pick mode too; in the editor, main catches it before the page does.
+  useEffect(() => {
+    if (!active) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') window.maestro.editor.cancelPick()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [active])
+
+  // Review comments sent from the editor land in the Claude prompt, so that is where to look next.
+  useEffect(
+    () =>
+      window.maestro.editor.onReviewDelivered((sessionId) => {
+        if (sessionId !== session.id) return
+        const current = layoutRef.current
+        if (groupOf(current, 'claude')) setLayout(activateTab(current, 'claude'))
+        else openTab('claude')
+        focus('claude', true)
+      }),
+    [session.id, openTab, focus]
+  )
+
   /*
    * What each pane is asked, once per render.
    *
@@ -788,6 +811,7 @@ export default function SessionView({
             focusToken={focusToken}
             onSpawned={(id) => onClaudePty(session.id, id)}
             onExit={handleClaudeExit}
+            shiftEnterNewline
           />
           {showLauncher && (
             <ClaudeLauncher
@@ -963,6 +987,21 @@ export default function SessionView({
             <i className="ph ph-file-code" style={{ fontSize: 15 }} />
           </button>
         )}
+        <button
+          className="icon-btn"
+          title={`Comment for Claude (${window.maestro.platform === 'mac' ? '⌘⇧C' : 'Ctrl+Shift+C'})`}
+          aria-label="Comment for Claude"
+          onClick={() => {
+            openTab('editor')
+            // The keyboard goes with it, so Esc reaches the editor and cancels.
+            focus('editor', true)
+            void window.maestro.editor.pick(session.id).then((result) => {
+              if ('error' in result) onNotice(result.error)
+            })
+          }}
+        >
+          <i className="ph ph-chat-circle-text" style={{ fontSize: 15 }} />
+        </button>
         <button
           className="icon-btn"
           title="Open in VS Code"

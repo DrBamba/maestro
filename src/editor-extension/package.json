@@ -1,0 +1,223 @@
+{
+  "name": "review",
+  "displayName": "Maestro Review",
+  "description": "Comment on code and anything else in the editor, and send the comments to this session's Claude.",
+  "publisher": "maestro",
+  "version": "0.0.0",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "maestro.review.add",
+        "title": "Add Comment"
+      },
+      {
+        "command": "maestro.review.sendReply",
+        "title": "Send to Claude"
+      },
+      {
+        "command": "maestro.review.send",
+        "title": "Send to Claude",
+        "category": "Maestro",
+        "icon": "$(send)"
+      },
+      {
+        "command": "maestro.review.pick",
+        "title": "Comment for Claude",
+        "category": "Maestro",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "maestro.review.discardAll",
+        "title": "Discard All Comments",
+        "category": "Maestro",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "maestro.review.editComment",
+        "title": "Edit",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "maestro.review.saveComment",
+        "title": "Save"
+      },
+      {
+        "command": "maestro.review.cancelEdit",
+        "title": "Cancel"
+      },
+      {
+        "command": "maestro.review.deleteComment",
+        "title": "Delete",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "maestro.review.reveal",
+        "title": "Show"
+      },
+      {
+        "command": "maestro.review.edit",
+        "title": "Edit",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "maestro.review.delete",
+        "title": "Delete",
+        "icon": "$(trash)"
+      }
+    ],
+    "views": {
+      "explorer": [
+        {
+          "id": "maestro.review.drafts",
+          "name": "Comments for Claude",
+          "when": "maestro.review.pending"
+        }
+      ]
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "maestro.review.add",
+          "when": "false"
+        },
+        {
+          "command": "maestro.review.sendReply",
+          "when": "false"
+        },
+        {
+          "command": "maestro.review.editComment",
+          "when": "false"
+        },
+        {
+          "command": "maestro.review.saveComment",
+          "when": "false"
+        },
+        {
+          "command": "maestro.review.cancelEdit",
+          "when": "false"
+        },
+        {
+          "command": "maestro.review.deleteComment",
+          "when": "false"
+        },
+        {
+          "command": "maestro.review.reveal",
+          "when": "false"
+        },
+        {
+          "command": "maestro.review.edit",
+          "when": "false"
+        },
+        {
+          "command": "maestro.review.delete",
+          "when": "false"
+        },
+        {
+          "command": "maestro.review.send",
+          "when": "maestro.review.pending"
+        },
+        {
+          "command": "maestro.review.discardAll",
+          "when": "maestro.review.pending"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "maestro.review.add",
+          "group": "inline@1",
+          "when": "commentController == maestro.review"
+        },
+        {
+          "command": "maestro.review.sendReply",
+          "group": "inline@2",
+          "when": "commentController == maestro.review"
+        }
+      ],
+      "comments/comment/title": [
+        {
+          "command": "maestro.review.editComment",
+          "group": "inline@1",
+          "when": "commentController == maestro.review"
+        },
+        {
+          "command": "maestro.review.deleteComment",
+          "group": "inline@2",
+          "when": "commentController == maestro.review"
+        }
+      ],
+      "comments/comment/context": [
+        {
+          "command": "maestro.review.saveComment",
+          "group": "inline@1",
+          "when": "commentController == maestro.review"
+        },
+        {
+          "command": "maestro.review.cancelEdit",
+          "group": "inline@2",
+          "when": "commentController == maestro.review"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "maestro.review.send",
+          "group": "navigation@1",
+          "when": "view == maestro.review.drafts"
+        },
+        {
+          "command": "maestro.review.discardAll",
+          "group": "navigation@2",
+          "when": "view == maestro.review.drafts"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "maestro.review.edit",
+          "group": "inline@1",
+          "when": "view == maestro.review.drafts"
+        },
+        {
+          "command": "maestro.review.delete",
+          "group": "inline@2",
+          "when": "view == maestro.review.drafts"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "maestro.review.send",
+          "group": "navigation",
+          "when": "maestro.review.pending"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "editor.action.submitComment",
+        "key": "enter",
+        "when": "commentEditorFocused && !suggestWidgetVisible"
+      },
+      {
+        "command": "type",
+        "args": {
+          "text": "\n"
+        },
+        "key": "shift+enter",
+        "when": "commentEditorFocused"
+      },
+      {
+        "command": "type",
+        "args": {
+          "text": "\n"
+        },
+        "key": "alt+enter",
+        "when": "commentEditorFocused"
+      }
+    ]
+  }
+}

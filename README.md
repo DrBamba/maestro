@@ -44,6 +44,10 @@ improvements, so that I and everyone else can enjoy it even more :)
   worktree, runs the repo's setup script, and starts `claude` in it.
 - **See every agent at a glance.** The sidebar shows which sessions are working, which are asking
   for you, and which have finished.
+- **Review in the editor.** Press `⌘⇧C` or the comment button, then click or drag over what you
+  mean: lines of code on either side of a diff, a file, a commit in Git Graph, words in a preview.
+  **Send to Claude** puts every comment in the session's prompt for you to send. Until you do, they
+  stay editable, and sending again replaces them.
 - **Land the work.** Rebase or merge back onto the base branch, or open a PR with `gh`.
 
 Runs on macOS and Ubuntu.
@@ -241,6 +245,9 @@ installing the `.deb` on a desktop VM.
 
 ## Getting about
 
+In every text box, Claude's prompt included, Enter sends and Shift+Enter or ⌥Enter starts a new
+line.
+
 Shift widens the jump: brackets alone move inside the session, and with shift they move between them.
 
 | | |
@@ -303,6 +310,9 @@ src/main/        Electron main — services and IPC
   sessions.ts    worktree lifecycle, local folders, setup scripts, claude launch, archive
   agentState.ts  Claude Code hooks → working / attention / done / API error
   codeServer.ts  one shared code-server, one folder per editor tab
+  review.ts      review comments from the editor, pasted into the session's Claude
+  picker.ts      pick mode: the next click in the editor chooses what to comment on
+src/editor-extension/  the VS Code extension behind those comments, installed into code-server
   store.ts       repos, sessions and settings persisted for restore on relaunch
 src/preload/     typed contextBridge surface (window.maestro)
 src/renderer/    React UI

@@ -17,6 +17,7 @@ import { recordBases } from './sessions'
 import { platformOf } from '@shared/platform'
 import { matchShortcut, reachesEditor } from '@shared/shortcuts'
 import { updater } from './updater'
+import { cancelPickIn, commentChord, isCommentChord } from './review'
 
 const platform = platformOf(process.platform)
 
@@ -189,6 +190,17 @@ app.on('web-contents-created', (_event, contents) => {
 
   contents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return
+    // Esc ends pick mode even when the keyboard is in an iframe that never saw it start.
+    if (input.key === 'Escape' && cancelPickIn(contents)) {
+      event.preventDefault()
+      return
+    }
+    // Comment for Claude: on the selected code, or on whatever is clicked next.
+    if (isCommentChord(input, platform === 'mac')) {
+      event.preventDefault()
+      void commentChord(contents)
+      return
+    }
     const chord = {
       key: input.key,
       code: input.code,

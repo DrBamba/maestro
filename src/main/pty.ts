@@ -400,6 +400,14 @@ export class PtyManager {
     for (const id of [...this.entries.keys()]) this.kill(id)
   }
 
+  /** The terminal running this session's Claude, if it is still alive. */
+  liveClaude(sessionId: string): string | null {
+    for (const [id, entry] of this.entries) {
+      if (entry.sessionId === sessionId && entry.kind === 'claude' && !entry.exited) return id
+    }
+    return null
+  }
+
   /** Sessions with a live Claude process, so shutdown can report what it is about to interrupt. */
   liveClaudeSessions(): string[] {
     const ids = new Set<string>()

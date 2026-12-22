@@ -15,6 +15,8 @@ import { THEMES, type ThemeName } from '@shared/theme'
 import { resolvedTheme } from './theme'
 import { EXTENSIONS } from './codeServerExtensions'
 import { installCompareExtension } from './compareExtension'
+import { EDITOR_EXTENSION_ID, EDITOR_EXTENSION_VERSION, editorExtensionVsix } from './editorExtension'
+import { reviewEndpoint } from './review'
 
 const exec = promisify(execFile)
 
@@ -64,6 +66,8 @@ const EMBED_SETTINGS = {
   'workbench.tips.enabled': false,
   'window.menuBarVisibility': 'hidden',
   'editor.minimap.enabled': false,
+  // Review comments are drafts on the code itself; the Comments panel opening under them is noise.
+  'comments.openView': 'never',
   /*
    * No `python.defaultInterpreterPath` here, deliberately. Naming `${workspaceFolder}/.venv` looked
    * free — the workspace venv is what a monorepo's sibling packages resolve through, and we hide
@@ -177,7 +181,29 @@ function themedSettings(theme: ThemeName): Record<string, unknown> {
       // The trailing pair of hex digits is alpha — a slider and a diff tint are both washes.
       'scrollbarSlider.background': `${t.lineStrong}80`,
       'diffEditor.insertedTextBackground': `${t.diffAdd}22`,
-      'diffEditor.removedTextBackground': `${t.diffDel}22`
+      'diffEditor.removedTextBackground': `${t.diffDel}22`,
+      // Buttons and fields, as the shell draws them: outlined, accent only where it leads.
+      'button.background': t.accentList,
+      'button.hoverBackground': t.accentSelection,
+      'button.foreground': t.text,
+      'button.border': t.lineStrong,
+      'button.secondaryBackground': t.overlay,
+      'button.secondaryHoverBackground': t.listHover,
+      'button.secondaryForeground': t.text,
+      'input.background': t.embed,
+      'input.border': t.lineStrong,
+      'input.placeholderForeground': t.textFaint,
+      // Review comments: framed in the accent, on the ground of every other floating widget.
+      'editorCommentsWidget.unresolvedBorder': t.accent,
+      'editorCommentsWidget.resolvedBorder': t.lineStrong,
+      'editorCommentsWidget.rangeBackground': `${t.accent}1a`,
+      'editorCommentsWidget.rangeActiveBackground': `${t.accent}2e`,
+      'editorCommentsWidget.replyInputBackground': t.embed,
+      // The frame around an open comment is a peek view's.
+      'peekView.border': t.accent,
+      'peekViewTitle.background': t.overlay,
+      'peekViewResult.background': t.overlay,
+      'peekViewEditor.background': t.overlay
     }
   }
 }
@@ -192,8 +218,8 @@ function themedSettings(theme: ThemeName): Record<string, unknown> {
  * least one file or folder" — because we passed no path, having asked for a server. Which editor
  * Maestro happens to be launched from must not change what the embed is.
  */
-function serverEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env }
+function serverEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...extra }
   for (const key of Object.keys(env)) if (key.startsWith('VSCODE_')) delete env[key]
   // Would make a node-based binary re-exec itself as plain node.
   delete env.ELECTRON_RUN_AS_NODE
@@ -307,6 +333,15 @@ class CodeServer {
     await this.installExtensions()
     const userDataDir = await this.writeEmbedSettings()
 
+    // Where Maestro's own extension sends review comments. The extension host inherits this env.
+    let review: Record<string, string> = {}
+    try {
+      const endpoint = await reviewEndpoint.ensure()
+      review = { MAESTRO_REVIEW_URL: endpoint.url, MAESTRO_REVIEW_TOKEN: endpoint.token }
+    } catch (err) {
+      console.error('[code-server] review endpoint did not start', err)
+    }
+
     const port = await freePort()
     const proc = spawn(
       this.binary,
@@ -324,7 +359,7 @@ class CodeServer {
         '--disable-workspace-trust',
         '--disable-getting-started-override'
       ],
-      { stdio: ['ignore', 'pipe', 'pipe'], detached: false, env: serverEnv() }
+      { stdio: ['ignore', 'pipe', 'pipe'], detached: false, env: serverEnv(review) }
     )
 
     /*
@@ -428,13 +463,22 @@ class CodeServer {
    * lets the CLI be the judge; it is a no-op for anything already there.
    */
   private async installedExtensions(): Promise<Set<string>> {
+    return new Set((await this.installedVersions()).keys())
+  }
+
+  /** Installed extension ids, lowercased, to the version of each. */
+  private async installedVersions(): Promise<Map<string, string>> {
     try {
       const raw = await readFile(join(this.extensionsDir(), 'extensions.json'), 'utf8')
-      const entries = JSON.parse(raw) as Array<{ identifier?: { id?: string } }>
-      const ids = entries.map((e) => e.identifier?.id?.toLowerCase()).filter((id) => !!id)
-      return new Set(ids as string[])
+      const entries = JSON.parse(raw) as Array<{ identifier?: { id?: string }; version?: string }>
+      const out = new Map<string, string>()
+      for (const e of entries) {
+        const id = e.identifier?.id?.toLowerCase()
+        if (id) out.set(id, e.version ?? '')
+      }
+      return out
     } catch {
-      return new Set()
+      return new Map()
     }
   }
 
@@ -446,12 +490,23 @@ class CodeServer {
    */
   private async installExtensions(): Promise<void> {
     if (!this.binary) return
-    const installed = await this.installedExtensions()
+    const installed = await this.installedVersions()
     const missing = EXTENSIONS.filter((id) => !installed.has(id.toLowerCase()))
     if (missing.length > 0) {
       await this.runCli(missing.flatMap((id) => ['--install-extension', id]))
     }
-    // After the CLI, which rewrites the manifest this one adds itself to.
+    // Maestro's own, from a .vsix built from the sources bundled into this build.
+    if (installed.get(EDITOR_EXTENSION_ID) !== EDITOR_EXTENSION_VERSION) {
+      try {
+        const vsix = join(this.dataDir(), 'maestro-review.vsix')
+        await mkdir(this.dataDir(), { recursive: true })
+        await writeFile(vsix, editorExtensionVsix())
+        await this.runCli(['--install-extension', vsix, '--force'])
+      } catch (err) {
+        console.error('[code-server] could not install the review extension', err)
+      }
+    }
+    // After every CLI run, which rewrites the manifest this one adds itself to.
     try {
       await installCompareExtension(this.extensionsDir())
     } catch (err) {

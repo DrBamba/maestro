@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { enterIntent } from '@shared/enter'
 import type { BaseOption, LaunchSettings, Repo, StartMode } from '@shared/types'
 import LaunchSettingsFields from './LaunchSettingsFields'
 import Modal from './Modal'
@@ -249,12 +250,18 @@ export default function NewSessionDialog({
           onKeyDown={(e) => {
             /*
              * Enter still creates the session — it is the one action this dialog is for, and the
-             * button repeats it. Shift+Enter takes the newline instead, which is the only way to
-             * write more than a sentence in a field whose default key submits.
+             * button repeats it. Shift+Enter or ⌥Enter takes the newline instead, as everywhere in
+             * Maestro; see `enterIntent`.
              */
-            if (e.key === 'Enter' && !e.shiftKey) {
+            const intent = enterIntent(e)
+            if (intent === 'send') {
               e.preventDefault()
               void submit()
+            } else if (intent === 'newline' && e.altKey) {
+              // A textarea only breaks the line itself for Shift+Enter. Inserted as typing would
+              // be, so the caret and undo behave, and onChange sees it.
+              e.preventDefault()
+              document.execCommand('insertText', false, '\n')
             }
           }}
         />

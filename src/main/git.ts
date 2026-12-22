@@ -231,6 +231,24 @@ export async function fullRef(repoPath: string, ref: string): Promise<string | n
   return out?.trim() || null
 }
 
+/** The abbreviated commit a ref points at, or null when it names none. */
+export async function shortCommit(repoPath: string, ref: string): Promise<string | null> {
+  const out = await gitOrNull(repoPath, ['rev-parse', '--short', '--verify', '--quiet', `${ref}^{commit}`])
+  return out?.trim() || null
+}
+
+/** The one commit whose subject is exactly this, among recent ones; null when none or several. */
+export async function commitBySubject(repoPath: string, subject: string): Promise<string | null> {
+  const out = await gitOrNull(repoPath, ['log', '--all', '-n', '2000', '--format=%h%x09%s'])
+  if (!out) return null
+  const found = out
+    .split('\n')
+    .map((line) => line.split('\t'))
+    .filter(([, s]) => s === subject)
+    .map(([h]) => h)
+  return new Set(found).size === 1 ? found[0] : null
+}
+
 export async function isRemoteRef(repoPath: string, ref: string): Promise<boolean> {
   const full = await fullRef(repoPath, ref)
   return Boolean(full?.startsWith('refs/remotes/'))

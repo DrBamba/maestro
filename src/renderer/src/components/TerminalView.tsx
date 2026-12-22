@@ -64,6 +64,11 @@ export interface TerminalViewProps {
   /** `tail` is the process's trailing output, so callers can act on why it exited. */
   onExit?: (exitCode: number, tail: string) => void
   onSpawned?: (ptyId: string) => void
+  /**
+   * Shift+Enter starts a new line instead of sending — for Claude, whose prompt reads ESC+Enter as
+   * one. A terminal has no Shift+Enter of its own: without this it sends a plain Enter.
+   */
+  shiftEnterNewline?: boolean
 }
 
 export default function TerminalView({
@@ -74,13 +79,17 @@ export default function TerminalView({
   autoFocus = true,
   focusToken = 0,
   onExit,
-  onSpawned
+  onSpawned,
+  shiftEnterNewline = false
 }: TerminalViewProps): React.JSX.Element {
   const hostRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
   const webglRef = useRef<WebglAddon | null>(null)
   const ptyIdRef = useRef<string | null>(null)
+  // Read by the key handler, which is attached once.
+  const shiftEnterRef = useRef(shiftEnterNewline)
+  shiftEnterRef.current = shiftEnterNewline
   // The last process, even once it has exited: the host keeps a finished one's output until told.
   const lastIdRef = useRef<string | null>(null)
   // Keystrokes typed before the PTY exists would otherwise be dropped.
@@ -162,6 +171,13 @@ export default function TerminalView({
     term.open(host)
     // The window's chords go past the terminal to the window's own listener.
     term.attachCustomKeyEventHandler((e) => {
+      if (shiftEnterRef.current && e.key === 'Enter' && e.shiftKey && !e.metaKey && !e.ctrlKey) {
+        if (e.type === 'keydown') {
+          const id = ptyIdRef.current
+          if (id) window.maestro.pty.write(id, '\x1b\r')
+        }
+        return false
+      }
       if (e.type !== 'keydown') return true
       const shortcut = matchShortcut(
         { key: e.key, code: e.code, shift: e.shiftKey, meta: e.metaKey, control: e.ctrlKey },

@@ -60,7 +60,8 @@ test('the editor has its extensions before code-server can scan them', async ({
    * finishes, so asserting on a single id passes while the rest are still unpacking — which is how
    * this test twice failed on the extension it was not waiting for.
    */
-  const wanted = ['mhutchie.git-graph', 'ms-python.python', 'detachhead.basedpyright']
+  // Maestro's own review extension is installed last, from a .vsix it builds.
+  const wanted = ['mhutchie.git-graph', 'ms-python.python', 'detachhead.basedpyright', 'maestro.review']
   await expect
     .poll(
       async () => {
@@ -72,7 +73,10 @@ test('the editor has its extensions before code-server can scan them', async ({
     .toBe(wanted.length)
 
   // One language server, decided from what actually installed rather than from what was asked for.
-  const settings = await readFile(join(embed, 'User', 'settings.json'), 'utf8')
+  // Written once the installs are done, a moment after the manifest's last entry.
+  const settingsFile = join(embed, 'User', 'settings.json')
+  await expect.poll(() => readFile(settingsFile, 'utf8').catch(() => ''), { timeout: 30_000 }).not.toBe('')
+  const settings = await readFile(settingsFile, 'utf8')
   expect(settings).toContain('"python.languageServer": "None"')
 
   // Plain VS Code's strictness: no type checking, but an unresolved import still says so.

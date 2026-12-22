@@ -299,7 +299,15 @@ const api = {
     codeServer: (sessionId: string): Promise<CodeServerInfo & { folderUrl: string | null }> =>
       ipcRenderer.invoke('editor:codeServer', sessionId),
     openExternal: (path: string, line?: number): Promise<{ ok: boolean; error?: string }> =>
-      ipcRenderer.invoke('editor:openExternal', path, line)
+      ipcRenderer.invoke('editor:openExternal', path, line),
+    /** Pick mode: the next click in this session's editor chooses what to comment on. */
+    pick: (sessionId: string): Promise<{ ok: true } | { error: string }> =>
+      ipcRenderer.invoke('review:pick', sessionId),
+    /** Ends pick mode, for an Esc pressed outside the editor. */
+    cancelPick: (): void => ipcRenderer.send('review:cancelPick'),
+    /** Review comments from the editor reached a session's Claude prompt. */
+    onReviewDelivered: (cb: (sessionId: string) => void) =>
+      subscribe<string>('review:delivered', cb)
   },
 
   ui: {
