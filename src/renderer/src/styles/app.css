@@ -1095,6 +1095,8 @@ select {
   align-items: center;
   gap: 18px;
   padding: 10px 28px 14px;
+  /* Room for the diff counts before they load: growing then would resize the terminal above. */
+  min-height: 46px;
   font-size: 12.5px;
   color: var(--color-neutral-500);
   border-top: 1px solid var(--hairline);
@@ -1372,8 +1374,9 @@ select {
   height: 100%;
 }
 
-.term .xterm-viewport::-webkit-scrollbar {
-  width: 8px;
+/* xterm paints this black, which shows as a strip where the pane is not a whole number of rows. */
+.term .xterm .xterm-viewport {
+  background-color: transparent;
 }
 
 /* ══ editor ═════════════════════════════════════════════════════════ */

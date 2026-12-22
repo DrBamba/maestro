@@ -34,16 +34,27 @@ export interface SpawnOptions {
   onExit?: (exitCode: number) => void
 }
 
+interface Size {
+  cols: number
+  rows: number
+}
+
+/** Where a terminal's size is stashed in the host, so the next main process knows it too. */
+const sizeKey = (id: string): string => `size:${id}`
+
 /** A terminal a window picked back up: what it printed so far, and how it ended if it has. */
 export interface Attached {
   id: string
   replay: string
+  /** The size the process is drawing at, which its replay only makes sense at. */
+  size?: Size
   exit?: { exitCode: number; tail: string }
 }
 
 interface Entry extends HostEntry {
   /** Whether the current window is showing this terminal. Output is only sent for these. */
   claimed: boolean
+  size?: Size
 }
 
 function defaultShell(): string {
@@ -118,8 +129,11 @@ export class PtyManager {
     for (const line of this.outbox.splice(0)) socket.write(line)
 
     const listed = await this.request<{ t: 'list'; entries: HostEntry[] }>({ t: 'list', req: 0 })
+    const stashed = await this.stashGet()
     for (const entry of listed.entries) {
-      if (!this.entries.has(entry.id)) this.entries.set(entry.id, { ...entry, claimed: false })
+      if (this.entries.has(entry.id)) continue
+      const size = stashed[sizeKey(entry.id)] as Size | undefined
+      this.entries.set(entry.id, { ...entry, claimed: false, size })
     }
     for (const entry of listed.entries) {
       if (entry.exited && !entry.exitHandled) this.handleExit(entry.id)
@@ -209,7 +223,7 @@ export class PtyManager {
     const id = randomUUID()
     // Superseded, like the host does: only the newest terminal in a tab is the tab's.
     for (const [other, entry] of this.entries) {
-      if (entry.slot === opts.slot && entry.exited) this.entries.delete(other)
+      if (entry.slot === opts.slot && entry.exited) this.forget(other)
     }
     this.entries.set(id, {
       id,
@@ -224,6 +238,7 @@ export class PtyManager {
       exitHandled: false,
       claimed: true
     })
+    this.setSize(id, opts.cols, opts.rows)
     if (opts.onExit) this.exitHandlers.set(id, opts.onExit)
 
     const env: Record<string, string> = {}
@@ -267,6 +282,7 @@ export class PtyManager {
     return {
       id: entry.id,
       replay: data,
+      size: entry.size,
       exit: entry.exited ? { exitCode: entry.exitCode ?? -1, tail: entry.tail } : undefined
     }
   }
@@ -345,12 +361,26 @@ export class PtyManager {
 
   resize(id: string, cols: number, rows: number): void {
     const entry = this.entries.get(id)
-    if (entry && !entry.exited) this.post({ t: 'resize', id, cols, rows })
+    if (!entry || entry.exited) return
+    this.setSize(id, cols, rows)
+    this.post({ t: 'resize', id, cols, rows })
+  }
+
+  private setSize(id: string, cols: number, rows: number): void {
+    const entry = this.entries.get(id)
+    if (!entry) return
+    entry.size = { cols, rows }
+    this.stashSet(sizeKey(id), entry.size)
+  }
+
+  private forget(id: string): void {
+    this.entries.delete(id)
+    this.stashSet(sizeKey(id), null)
   }
 
   kill(id: string): void {
     if (!this.entries.has(id)) return
-    this.entries.delete(id)
+    this.forget(id)
     this.post({ t: 'kill', id })
   }
 

@@ -24,13 +24,13 @@ const shellTheme = (window: Page): Promise<string | undefined> =>
  * The ground the terminal is drawing on, taken from xterm rather than from our own stylesheet.
  *
  * xterm paints its cells into a canvas no assertion can read, but it also writes the theme's
- * background onto the viewport element as an inline style — both when the terminal is created and
+ * background onto its scrolling element as an inline style — both when the terminal is created and
  * again whenever its theme is replaced. That inline value is xterm's answer, not ours, which is
  * what makes it worth asserting on.
  */
 const terminalBackground = (window: Page): Promise<string> =>
   window.evaluate(() => {
-    const viewport = document.querySelector<HTMLElement>('.term .xterm-viewport')
+    const viewport = document.querySelector<HTMLElement>('.term .xterm-scrollable-element')
     return viewport?.style.backgroundColor ?? ''
   })
 

@@ -63,10 +63,11 @@ export interface Snapshot {
   arrangements: Record<string, unknown>
 }
 
-/** A terminal handed to a tab. `replay` and `exit` are set when it was already running before. */
+/** A terminal handed to a tab. All but `id` are set only when it was already running before. */
 export interface PtyAttach {
   id: string
   replay?: string
+  size?: { cols: number; rows: number }
   exit?: { exitCode: number; tail: string }
 }
 

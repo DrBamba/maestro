@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import type { ElectronApplication, Page } from '@playwright/test'
 import { test, expect } from './fixtures'
 
 /**
@@ -12,7 +12,7 @@ async function createSession(window: Page, name: string, repo = 'demo-api'): Pro
   await window.click(`[aria-label="New session in ${repo}"]`)
   await window.fill('#session-name', name)
   await window.click('.modal__actions .btn--primary')
-  await expect(window.locator('.session-row__name').first()).toHaveText(name, { timeout: 30_000 })
+  await expect(window.locator('.session-row.is-active .session-row__name')).toHaveText(name, { timeout: 30_000 })
 }
 
 function activeClass(window: Page): Promise<string> {
@@ -117,4 +117,100 @@ test('reloading with many sessions open keeps the shown terminal drawn', async (
   expect(lost).toEqual([])
   // Only what is on screen holds a context.
   expect(await window.locator('.xterm canvas').count()).toBeLessThanOrEqual(4)
+})
+
+/** Every size a terminal's process is told from here on, as `cols x rows`. */
+async function recordSizes(app: ElectronApplication): Promise<() => Promise<string[]>> {
+  await app.evaluate(({ ipcMain }) => {
+    const sizes: string[] = []
+    ;(globalThis as unknown as { sizes: string[] }).sizes = sizes
+    ipcMain.on('pty:resize', (_e, _id: string, cols: number, rows: number) => sizes.push(`${cols}x${rows}`))
+  })
+  return () => app.evaluate(() => (globalThis as unknown as { sizes: string[] }).sizes.splice(0))
+}
+
+const jumpTo = async (window: Page, place: number): Promise<void> => {
+  await window.keyboard.press(`ControlOrMeta+${place}`)
+  await expect(window.locator('.session-row').nth(place - 1)).toHaveClass(/is-active/)
+  await window.waitForTimeout(800)
+}
+
+/*
+ * A terminal nobody is looking at cannot be measured, and used to come back at 80x24: its output was
+ * replayed at the wrong width, its process redrew to match, and jumping to it resized it twice more.
+ */
+test('a terminal reattached out of sight keeps its size, and jumping to it changes nothing', async ({
+  app,
+  window
+}) => {
+  const sizes = await recordSizes(app)
+  // Heights a few pixels apart, so one lands where a slightly taller footer would cost a row.
+  for (const height of [800, 806, 812]) {
+    await app.evaluate(({ BrowserWindow }, h) => BrowserWindow.getAllWindows()[0].setSize(1300, h), height)
+    if (height === 800) {
+      await createSession(window, 'jump one')
+      await createSession(window, 'jump two')
+    }
+    await jumpTo(window, 1)
+    await jumpTo(window, 2)
+    await sizes()
+
+    await window.reload()
+    await window.waitForSelector('.sidebar__scroll', { timeout: 20_000 })
+    await window.waitForTimeout(2000)
+    const reattached = await sizes()
+    expect(reattached.length).toBeGreaterThan(0)
+    // Both at one width: the hidden one's is the visible one's.
+    expect(new Set(reattached.map((size) => size.split('x')[0])).size).toBe(1)
+
+    await jumpTo(window, 1)
+    await jumpTo(window, 2)
+    expect(await sizes()).toEqual([])
+  }
+})
+
+test('hiding a terminal gives its WebGL context back', async ({ window }) => {
+  await createSession(window, 'first')
+  await createSession(window, 'second')
+  // The hidden one is on xterm's DOM renderer, which draws rows. A failed handover leaves neither.
+  const hidden = window.locator('main.session').first().locator('.term').first()
+  await expect(hidden.locator('.xterm-rows')).toHaveCount(1)
+  await expect(hidden.locator('canvas')).toHaveCount(0)
+})
+
+test.describe('sizes as the process sees them', () => {
+  // Writes down its terminal's size at the start and on every change, as `rows cols`.
+  test.use({
+    stubs: {
+      claude: `#!/usr/bin/perl
+sub note { system('stty size >> "$MAESTRO_E2E_LOG"') }
+$SIG{WINCH} = \\&note;
+$| = 1;
+print "x" x 60, "\\n";
+note();
+sleep 1 while 1;
+`
+    }
+  })
+
+  test('a terminal out of sight keeps its width when the app is replaced', async ({
+    window,
+    agentLog,
+    relaunch
+  }) => {
+    await createSession(window, 'swap one')
+    await createSession(window, 'swap two')
+    const widths = async (): Promise<string[]> =>
+      (await agentLog()).trim().split('\n').map((line) => line.split(' ')[1])
+    await expect.poll(async () => (await widths()).length).toBeGreaterThanOrEqual(2)
+    await window.waitForTimeout(1000)
+    const before = (await widths()).length
+
+    const next = await relaunch(undefined, 'kill')
+    // Reattaching nudges each process to repaint, so both have something new to say.
+    await expect.poll(async () => (await widths()).length, { timeout: 15_000 }).toBeGreaterThanOrEqual(before + 4)
+    await jumpTo(next, 1)
+    await jumpTo(next, 2)
+    expect(new Set(await widths()).size).toBe(1)
+  })
 })

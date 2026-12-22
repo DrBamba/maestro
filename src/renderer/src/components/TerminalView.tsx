@@ -32,6 +32,9 @@ function dropWebgl(ref: React.MutableRefObject<WebglAddon | null>): void {
   ref.current = null
 }
 
+/** How long a reattached process is left one row short, so it sees two sizes and repaints. */
+const REPAINT_NUDGE_MS = 150
+
 export interface TerminalViewProps {
   /** The resolved ground to draw on. Changing it recolours a terminal that is already running. */
   theme: ThemeName
@@ -87,6 +90,8 @@ export default function TerminalView({
   const spawnRef = useRef(spawn)
   const disposedRef = useRef(false)
   const exitedRef = useRef<(exitCode: number, tail: string) => void>(() => {})
+  // True while replayed output is being parsed, which has to happen at the size it was drawn for.
+  const replayingRef = useRef(false)
   // Read by the mount effect, which must not re-run for a colour change.
   const themeRef = useRef(theme)
 
@@ -94,6 +99,16 @@ export default function TerminalView({
   spawnedRef.current = onSpawned
   spawnRef.current = spawn
   themeRef.current = theme
+
+  /** Sizes the terminal to its pane, if there is a pane on screen to measure. */
+  const refit = (): void => {
+    if (replayingRef.current || !hostRef.current?.offsetParent) return
+    try {
+      fitRef.current?.fit()
+    } catch {
+      // Not laid out yet; the ResizeObserver will catch up.
+    }
+  }
 
   useLayoutEffect(() => {
     const host = hostRef.current
@@ -176,14 +191,7 @@ export default function TerminalView({
       if (id === ptyIdRef.current) exited(exitCode, tail)
     })
 
-    const observer = new ResizeObserver(() => {
-      if (host.offsetParent === null) return
-      try {
-        fit.fit()
-      } catch {
-        // Zero-sized while hidden.
-      }
-    })
+    const observer = new ResizeObserver(() => refit())
     observer.observe(host)
 
     disposedRef.current = false
@@ -199,15 +207,10 @@ export default function TerminalView({
       /*
        * Release the GPU context before the terminal, and never let teardown throw.
        *
-       * Reproduced: with a WebGL addon loaded, `term.dispose()` alone throws
-       * "Cannot read properties of undefined (reading '_isDisposed')" — deterministically. Thrown
-       * from a React cleanup function it escapes into the commit phase, which unmounts the whole
-       * tree and leaves a blank window.
-       *
-       * It stayed hidden because terminals are deliberately kept mounted and hidden so their
-       * scrollback survives tab and session switches, so a TerminalView unmounts only when its
-       * session is removed from the list. Nothing removed sessions until archive and delete
-       * existed, so this was effectively dead code until then.
+       * Thrown from a React cleanup function, an error escapes into the commit phase, which unmounts
+       * the whole tree and leaves a blank window. The WebGL addon reaches into xterm's internals and
+       * does throw here when the two are from different releases, so keep every @xterm package on
+       * matching ones: 6.0 goes with addon-webgl 0.19. A mismatch also breaks hiding a terminal.
        */
       dropWebgl(webglRef)
       try {
@@ -239,8 +242,11 @@ export default function TerminalView({
    * sixteen contexts and silently drops the oldest beyond that. A reload mounts every open session's
    * terminals at once, the active session's first, so its Claude was the one dropped and went black.
    * A hidden terminal draws with xterm's DOM renderer, which costs nothing while nothing is shown.
+   *
+   * A layout effect, so it is in place before the ResizeObserver measures a terminal being shown.
+   * The DOM renderer's cells are a fraction wider, and fitting to them first would resize twice.
    */
-  useEffect(() => {
+  useLayoutEffect(() => {
     const term = termRef.current
     if (!term || hidden) return
     try {
@@ -261,8 +267,7 @@ export default function TerminalView({
   useEffect(() => {
     if (startToken === 0) return
     const term = termRef.current
-    const fit = fitRef.current
-    if (!term || !fit) return
+    if (!term) return
 
     // A previous process may still be attached if the parent restarts without an exit.
     const previous = ptyIdRef.current ?? lastIdRef.current
@@ -275,21 +280,35 @@ export default function TerminalView({
     let cancelled = false
     const id = requestAnimationFrame(() => {
       if (cancelled || disposedRef.current) return
-      try {
-        fit.fit()
-      } catch {
-        // Not laid out yet; the ResizeObserver will catch up.
-      }
+      refit()
       void spawnRef.current(term.cols, term.rows).then((handle) => {
         if (cancelled || disposedRef.current || !handle) return
-        if (handle.replay) term.write(handle.replay)
+        /*
+         * Output drawn for one width is scrambled at another, so a terminal picked back up takes the
+         * size its process has, not its own. A hidden one cannot be measured and would be 80x24.
+         */
+        if (handle.size) term.resize(handle.size.cols, handle.size.rows)
         ptyIdRef.current = handle.id
         lastIdRef.current = handle.id
+        if (handle.replay) {
+          replayingRef.current = true
+          term.write(handle.replay, () => {
+            replayingRef.current = false
+            if (!disposedRef.current) refit()
+          })
+        }
         spawnedRef.current?.(handle.id)
         if (handle.exit) return exitedRef.current(handle.exit.exitCode, handle.exit.tail)
         for (const chunk of pendingRef.current) window.maestro.pty.write(handle.id, chunk)
         pendingRef.current = []
-        window.maestro.pty.resize(handle.id, term.cols, term.rows)
+        const sync = (): void => {
+          if (ptyIdRef.current === handle.id) window.maestro.pty.resize(handle.id, term.cols, term.rows)
+        }
+        if (!handle.replay) return sync()
+        // The replay is only the recent output, so it can leave gaps. A size change is what makes a
+        // full-screen program draw everything again.
+        window.maestro.pty.resize(handle.id, term.cols, term.rows - 1)
+        setTimeout(sync, REPAINT_NUDGE_MS)
       })
     })
 
@@ -312,11 +331,7 @@ export default function TerminalView({
     let raf2 = 0
     const raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
-        try {
-          fitRef.current?.fit()
-        } catch {
-          // Still settling.
-        }
+        refit()
         if (autoFocus) termRef.current?.focus()
       })
     })
