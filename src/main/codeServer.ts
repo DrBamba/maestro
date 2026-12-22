@@ -14,6 +14,7 @@ import { resolveBinary } from './shellEnv'
 import { THEMES, type ThemeName } from '@shared/theme'
 import { resolvedTheme } from './theme'
 import { EXTENSIONS } from './codeServerExtensions'
+import { installCompareExtension } from './compareExtension'
 
 const exec = promisify(execFile)
 
@@ -48,6 +49,8 @@ const EMBED_SETTINGS = {
   // Code 1.112 defaults this to "visibleInWorkspace", which is what makes the Chat panel open
   // itself whenever a folder loads. We never want a second side bar in the embed.
   'workbench.secondarySideBar.defaultVisibility': 'hidden',
+  // Only the starting point: a workspace where the reader has picked list keeps it.
+  'scm.defaultViewMode': 'tree',
   // Chrome the shell already provides, or that the editor does not need.
   'workbench.statusBar.visible': false,
   'workbench.layoutControl.enabled': false,
@@ -447,6 +450,12 @@ class CodeServer {
     const missing = EXTENSIONS.filter((id) => !installed.has(id.toLowerCase()))
     if (missing.length > 0) {
       await this.runCli(missing.flatMap((id) => ['--install-extension', id]))
+    }
+    // After the CLI, which rewrites the manifest this one adds itself to.
+    try {
+      await installCompareExtension(this.extensionsDir())
+    } catch (err) {
+      console.error('[code-server] could not install the compare extension', err)
     }
   }
 

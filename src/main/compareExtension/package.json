@@ -1,0 +1,42 @@
+{
+  "name": "compare-commits",
+  "displayName": "Compare Commits",
+  "description": "Compares any two commits from the Source Control graph.",
+  "publisher": "maestro",
+  "version": "1.0.0",
+  "private": true,
+  "engines": { "vscode": "^1.100.0" },
+  "main": "./extension.js",
+  "extensionKind": ["workspace"],
+  "extensionDependencies": ["vscode.git"],
+  "enabledApiProposals": ["contribSourceControlHistoryItemMenu"],
+  "activationEvents": [],
+  "contributes": {
+    "commands": [
+      { "command": "maestro.compare.select", "title": "Select for Compare" },
+      { "command": "maestro.compare.withSelected", "title": "Compare with Selected" },
+      { "command": "maestro.compare.close", "title": "Close Comparison", "icon": "$(close)" }
+    ],
+    "menus": {
+      "commandPalette": [
+        { "command": "maestro.compare.select", "when": "false" },
+        { "command": "maestro.compare.withSelected", "when": "false" },
+        { "command": "maestro.compare.close", "when": "maestro.compare.open" }
+      ],
+      "scm/historyItem/context": [
+        { "command": "maestro.compare.select", "when": "scmProvider == git", "group": "5_compare@4" },
+        {
+          "command": "maestro.compare.withSelected",
+          "when": "scmProvider == git && maestro.compare.selected",
+          "group": "5_compare@5"
+        }
+      ],
+      "scm/title": [
+        { "command": "maestro.compare.close", "when": "scmProvider == maestro-compare", "group": "navigation" }
+      ],
+      "scm/sourceControl": [
+        { "command": "maestro.compare.close", "when": "scmProvider == maestro-compare", "group": "1_close" }
+      ]
+    }
+  }
+}
