@@ -38,6 +38,24 @@ interface ServerState {
   reason: string
 }
 
+/**
+ * Draws each commit's time as a column down the left of the Source Control graph, so gaps between
+ * commits show when scanning down it. Right-aligned, which lines the clock times up.
+ *
+ * The whole row moves over, not just the commit, so the lanes still meet those of expanded files.
+ * By a border, because VS Code sets an inline margin on the file rows that would override one here.
+ * The column is the row's description, which compareExtension/extension.js fills with the time.
+ */
+const GRAPH_CSS = `
+  .scm-history-view .monaco-tl-row:not(:has(.scm-provider)) { border-left: 90px solid transparent; }
+  .scm-history-view .history-item .monaco-icon-description-container {
+    position: absolute; left: -90px; top: 0; width: 86px;
+    line-height: 22px; text-align: right; white-space: nowrap; overflow: hidden;
+    font-variant-numeric: tabular-nums;
+  }
+  .scm-history-view .history-item .monaco-icon-label .label-description { margin-left: 0; }
+`
+
 function payloadUrl(folderUrl: string, absolutePath: string): string {
   const payload = JSON.stringify([['openFile', `vscode-remote://localhost${absolutePath}`]])
   return `${folderUrl}&payload=${encodeURIComponent(payload)}`
@@ -183,6 +201,7 @@ const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function EditorPane
           void view.loadURL(payloadUrl(folderUrlRef.current, pending))
           return
         }
+        void view.insertCSS(GRAPH_CSS)
         void ensureSideBarVisible(view)
       })
       // The server can die from outside the app; recover rather than showing a dead page.

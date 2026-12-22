@@ -1,16 +1,16 @@
 {
   "name": "compare-commits",
   "displayName": "Compare Commits",
-  "description": "Compares any two commits from the Source Control graph.",
+  "description": "Compares any two commits from the Source Control graph, and shows when each was made.",
   "publisher": "maestro",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "engines": { "vscode": "^1.100.0" },
   "main": "./extension.js",
   "extensionKind": ["workspace"],
   "extensionDependencies": ["vscode.git"],
   "enabledApiProposals": ["contribSourceControlHistoryItemMenu"],
-  "activationEvents": [],
+  "activationEvents": ["*"],
   "contributes": {
     "commands": [
       { "command": "maestro.compare.select", "title": "Select for Compare" },

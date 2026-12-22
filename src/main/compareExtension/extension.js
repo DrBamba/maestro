@@ -6,6 +6,8 @@
  *
  * The result is a source control of its own rather than a tree view. An extension's view can only
  * be added below the Graph; a source control is drawn inside Changes, with its list and tree modes.
+ *
+ * It also puts the time on every graph row — see showCommitTimes.
  */
 const vscode = require('vscode')
 const { execFile } = require('node:child_process')
@@ -35,7 +37,62 @@ function parseNameStatus(out) {
   return changes
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/**
+ * "Dec 22 14:03", or "Dec 22 2024" for another year. Never "2h ago": a row is only redrawn when the
+ * graph reloads, so a relative time would go stale on screen. Never over 12 characters, which is
+ * the width EditorPane's GRAPH_CSS gives the column.
+ */
+function commitTime(timestamp) {
+  const at = new Date(timestamp)
+  const day = `${MONTHS[at.getMonth()]} ${at.getDate()}`
+  if (at.getFullYear() !== new Date().getFullYear()) return `${day} ${at.getFullYear()}`
+  const two = (n) => String(n).padStart(2, '0')
+  return `${day} ${two(at.getHours())}:${two(at.getMinutes())}`
+}
+
+/**
+ * Puts each commit's time on its graph row, in place of the author, who is still in the hover.
+ *
+ * A row draws only the subject and author, and VS Code has no setting or API for more. So this wraps
+ * the git extension's own history provider, reached through its internal `model`, and swaps the
+ * author it returns for the time. EditorPane's GRAPH_CSS then draws that as a column on the left. If
+ * a VS Code update moves those internals, the column shows authors instead.
+ */
+function showCommitTimes(context) {
+  const model = vscode.extensions.getExtension('vscode.git').exports.model
+  const wrapped = new WeakSet()
+
+  const wrap = (repository) => {
+    const provider = repository?.historyProvider
+    if (typeof provider?.provideHistoryItems !== 'function' || wrapped.has(provider)) return
+    wrapped.add(provider)
+    const original = provider.provideHistoryItems
+    provider.provideHistoryItems = async function (...args) {
+      const items = await original.apply(this, args)
+      return items?.map((item) =>
+        item.timestamp ? { ...item, author: commitTime(item.timestamp) } : item
+      )
+    }
+    // Already has a HEAD, so the graph may have drawn its rows before this got here.
+    if (provider.currentHistoryItemRef) {
+      vscode.commands.executeCommand('workbench.scm.action.graph.refresh').then(undefined, () => {})
+    }
+  }
+
+  model?.repositories?.forEach(wrap)
+  if (model?.onDidOpenRepository) context.subscriptions.push(model.onDidOpenRepository(wrap))
+}
+
 function activate(context) {
+  try {
+    showCommitTimes(context)
+  } catch (err) {
+    // Comparing commits does not depend on it.
+    console.error('[maestro] could not add times to the graph', err)
+  }
+
   /** The commit "Select for Compare" was last used on. */
   let selected = null
   /** The comparison on screen: its source control, and each file's status letter by URI. */

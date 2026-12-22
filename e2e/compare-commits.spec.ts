@@ -89,23 +89,24 @@ test('any two commits compare from the graph, listed in Changes', async ({
   const worktrees = join(profileDir, 'worktrees')
   const repo = (await readdir(worktrees))[0]
   const root = join(worktrees, repo, (await readdir(join(worktrees, repo)))[0])
-  const commit = async (message: string): Promise<void> => {
+  const commit = async (message: string, date?: string): Promise<void> => {
     await exec('git', ['add', 'pkg'], { cwd: root })
     await exec(
       'git',
       ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-m', message],
-      { cwd: root }
+      { cwd: root, env: { ...process.env, ...(date && { GIT_AUTHOR_DATE: date }) } }
     )
   }
   await mkdir(join(root, 'pkg/deep'), { recursive: true })
   await writeFile(join(root, 'pkg/deep/edited.txt'), 'one\n')
   await writeFile(join(root, 'pkg/removed.txt'), 'bye\n')
-  await commit('compare-base')
+  await commit('compare-base', '2020-03-05T12:00:00')
   await writeFile(join(root, 'pkg/deep/edited.txt'), 'two\n')
-  await commit('compare-middle')
+  await commit(`compare-middle ${'long subject '.repeat(12)}`)
   await writeFile(join(root, 'pkg/added.txt'), 'hello\n')
   await rm(join(root, 'pkg/removed.txt'))
-  await commit('compare-tip')
+  // About as wide as a time gets.
+  await commit('compare-tip', `${new Date().getFullYear()}-05-28T20:08:00`)
   await writeFile(join(root, 'pkg/later.txt'), 'later\n')
   await commit('compare-after')
 
@@ -133,6 +134,35 @@ test('any two commits compare from the graph, listed in Changes', async ({
 
   const row = '.scm-history-view .monaco-list-row'
   const item = '.monaco-menu .action-item'
+
+  // Every commit's time is in one column, left of the graph and not cut off.
+  const time = (commitName: string): Promise<{ text: string; right: number } | string | null> =>
+    inGuest(
+      app,
+      `(() => {
+        const row = [...document.querySelectorAll('${row}')].find((e) => e.textContent.includes('${commitName}'))
+        const box = row?.querySelector('.monaco-icon-description-container')
+        if (!box?.textContent) return null
+        const range = document.createRange()
+        range.selectNodeContents(box)
+        const text = range.getBoundingClientRect()
+        const clip = box.getBoundingClientRect()
+        const list = row.closest('.monaco-list').getBoundingClientRect()
+        const graph = row.querySelector('.graph-container').getBoundingClientRect()
+        if (text.left < Math.max(clip.left, list.left) || text.right > clip.right) return 'cut off'
+        if (text.right > graph.left) return 'over the graph'
+        return { text: box.textContent, right: text.right }
+      })()`
+    )
+  const thisYear = expect.stringMatching(/^\w{3} \d+ \d\d:\d\d$/)
+  await expect
+    .poll(() => time('compare-after'), { timeout: 15_000 })
+    .toEqual({ text: thisYear, right: expect.any(Number) })
+  const { right } = (await time('compare-after')) as { right: number }
+  const aligned = expect.closeTo(right, 0)
+  expect(await time('compare-tip')).toEqual({ text: 'May 28 20:08', right: aligned })
+  expect(await time('compare-middle')).toEqual({ text: thisYear, right: aligned })
+  expect(await time('compare-base')).toEqual({ text: 'Mar 5 2020', right: aligned })
 
   const pick = async (commitName: string, label: string): Promise<void> => {
     await clickIn(app, row, commitName, 'right')
@@ -183,4 +213,19 @@ test('any two commits compare from the graph, listed in Changes', async ({
   await clickIn(app, '.scm-view .action-label[aria-label^="Close Comparison"]', '')
   await expect.poll(() => listed('Changed Files'), { timeout: 15_000 }).toBe(false)
   expect(await has(row)).toBe(true)
+
+  // A commit's files, listed under it, keep their lanes in line with the commit's own.
+  await clickIn(app, `${row} .label-name`, 'compare-tip')
+  const lanes = (): Promise<number | null> =>
+    inGuest(
+      app,
+      `(() => {
+        const rows = [...document.querySelectorAll('${row}')]
+        const left = (text, part) =>
+          rows.find((e) => e.textContent.includes(text))?.querySelector(part)?.getBoundingClientRect().left
+        const file = left('added.txt', '.graph-placeholder')
+        return file === undefined ? null : file - left('compare-tip', '.graph-container')
+      })()`
+    )
+  await expect.poll(lanes, { timeout: 15_000 }).toBe(0)
 })

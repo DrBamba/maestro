@@ -7,12 +7,15 @@ const { publisher, name, version } = JSON.parse(manifest) as Record<string, stri
 const ID = `${publisher}.${name}`
 
 /**
- * Puts Maestro's own extension — comparing two commits from the Source Control graph — into the
- * embed's extensions directory.
+ * Puts Maestro's own extension — comparing two commits from the Source Control graph, and the time
+ * on each of its rows — into the embed's extensions directory.
  *
  * Written directly instead of through `--install-extension`, which wants a packed .vsix and a CLI
  * process. VS Code only loads what extensions.json lists, so the entry matters as much as the
  * files. Must run while no server is up: both would be writing that manifest.
+ *
+ * Bump the version in package.json whenever that file changes. VS Code caches the manifests it has
+ * read until extensions.json changes, which only a new version makes happen.
  */
 export async function installCompareExtension(extensionsDir: string): Promise<void> {
   const folder = `${ID}-${version}`
