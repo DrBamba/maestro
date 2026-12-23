@@ -283,7 +283,10 @@ export default function App(): React.JSX.Element {
    * often as through Maestro, so this asks git rather than remembering what Maestro did. Focus is
    * when a push from elsewhere most likely just happened.
    */
-  const branches = sessions.map((s) => `${s.id}:${s.branch}:${s.archived}`).join()
+  const branches = sessions
+    // A squash main finds after the marks were read arrives on the session, and changes them.
+    .map((s) => [s.id, s.branch, s.archived, s.landed?.tip, s.baseLanded?.tip].join(':'))
+    .join()
   useEffect(() => {
     const refresh = (): void => void window.maestro.git.sync().then(setSyncs)
     refresh()

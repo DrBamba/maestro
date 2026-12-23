@@ -99,6 +99,10 @@ export interface Session {
    * `git.resolveBase`. Absent on a session that works on an existing branch rather than cutting one.
    */
   base?: string
+  /** This session's own work, when it was squashed or rebased onto its base — see `landings.ts`. */
+  landed?: Landed
+  /** The same for what it took from {@link base}, so the default branch can be its base again. */
+  baseLanded?: Landed
   /** The session's working directory. A worktree, or the folder itself when local. */
   worktreePath: string
   createdAt: number
@@ -393,6 +397,17 @@ export interface ChangedFile {
 export interface Commit {
   hash: string
   subject: string
+}
+
+/**
+ * Work that reached a branch under another hash, as a squash or a rebase on GitHub leaves it. Kept
+ * once found, because finding it is a search and git alone cannot say it again.
+ */
+export interface Landed {
+  /** The last commit of the work, as the session's branch has it. */
+  tip: string
+  /** The commit that carries it on the branch it landed on. */
+  commit: string
 }
 
 /** Some of a session's work is on the base branch — merged there by Maestro, Claude or anyone. */

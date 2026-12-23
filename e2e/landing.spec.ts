@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect } from './fixtures'
@@ -250,4 +250,216 @@ test('a session cut before its base was recorded finds it after a restart', asyn
   await next.evaluate(() => window.dispatchEvent(new Event('focus')))
   await expect(row(next, 'audit log').locator('.sync')).toHaveText('1', { timeout: 15_000 })
   await expect(row(next, 'audit filters').locator('.sync')).toHaveCount(0)
+})
+
+/** Squashes a branch onto main the way `git merge --squash` and GitHub do: one new commit. */
+async function squash(repoPath: string, branch: string, message: string): Promise<void> {
+  await exec('git', ['merge', '-q', '--squash', branch], { cwd: repoPath })
+  await exec('git', ['commit', '-qm', message], { cwd: repoPath })
+}
+
+async function refocus(window: Page): Promise<void> {
+  await window.evaluate(() => window.dispatchEvent(new Event('focus')))
+}
+
+test('a squash merge is a landing, and only later commits count as since', async ({
+  window,
+  profileDir,
+  relaunch
+}) => {
+  const repoPath = await withOrigin(profileDir)
+  await createSession(window, 'squashed work')
+  const session = await sessionNamed(window, 'squashed work')
+  const mark = row(window, 'squashed work').locator('.sync')
+  const chip = window.locator('.session__header .landing-chip')
+  await commit(session.path, 'one.py')
+  await commit(session.path, 'two.py')
+  await expect(mark).toHaveText('2', { timeout: 15_000 })
+
+  // Only part of the work on main is not a landing.
+  await writeFile(join(repoPath, 'one.py'), 'one.py\n', 'utf8')
+  await exec('git', ['add', '-A'], { cwd: repoPath })
+  await exec('git', ['commit', '-qm', 'Take one of them'], { cwd: repoPath })
+  await refocus(window)
+  await window.waitForTimeout(3_000)
+  await expect(chip).toHaveCount(0)
+
+  await squash(repoPath, session.branch, 'Squashed work')
+  // Main moving on over the same file does not hide the squash behind it.
+  await writeFile(join(repoPath, 'two.py'), 'rewritten\n', 'utf8')
+  await exec('git', ['commit', '-qam', 'Rewrite two'], { cwd: repoPath })
+  await refocus(window)
+  await expect(chip).toHaveText('Merged into main · not pushed', { timeout: 15_000 })
+  await expect(mark).toHaveClass(/is-local/)
+
+  await exec('git', ['push', '-q', 'origin', 'main'], { cwd: repoPath })
+  await expect(chip).toHaveText('On origin/main', { timeout: 15_000 })
+  await expect(row(window, 'squashed work')).toHaveClass(/is-landed/)
+
+  await commit(session.path, 'three.py')
+  await expect(chip).toHaveText('On origin/main+1 commit since', { timeout: 15_000 })
+
+  // It is on the session's record, so it is there before any search.
+  const next = await relaunch()
+  await expect(row(next, 'squashed work').locator('.sync__after')).toHaveText('+1', {
+    timeout: 15_000
+  })
+
+  // Merging the rest replays only the rest: the squashed commits would conflict with main.
+  const result = await next.evaluate(async () => {
+    const snapshot = await window.maestro.snapshot()
+    const id = snapshot.sessions.find((s) => s.name === 'squashed work')!.id
+    return window.maestro.git.merge({ sessionId: id, mode: 'rebase', archiveAfter: false })
+  })
+  expect(result).toEqual({ ok: true, conflicts: [], message: '' })
+  const { stdout } = await exec('git', ['log', '-3', '--format=%s', 'main'], { cwd: repoPath })
+  expect(stdout.trim().split('\n')).toEqual(['Add three.py', 'Rewrite two', 'Squashed work'])
+})
+
+test('a session cut from another follows it onto main when it is squashed', async ({
+  window,
+  profileDir
+}) => {
+  const repoPath = await withOrigin(profileDir)
+  await createSession(window, 'billing api')
+  const parent = await sessionNamed(window, 'billing api')
+  await commit(parent.path, 'billing.py')
+  await commit(parent.path, 'invoices.py')
+  await createSession(window, 'billing ui', parent.branch)
+  const child = await sessionNamed(window, 'billing ui')
+  await commit(child.path, 'page.py')
+  const meta = window.locator('.session__header .session__meta').filter({ visible: true })
+  await expect(meta.locator('.session__base')).toHaveText(parent.branch, { timeout: 15_000 })
+
+  await squash(repoPath, parent.branch, 'Billing api')
+  await refocus(window)
+  await expect(meta.locator('.session__base')).toHaveCount(0, { timeout: 15_000 })
+  await expect(meta).toContainText('↑1 ↓1')
+  await expect(meta).toContainText('1 file changed')
+  await expect(row(window, 'billing ui').locator('.sync')).toHaveText('1')
+  await expect(row(window, 'billing api').locator('.sync')).toHaveClass(/is-local/)
+})
+
+test.describe('with git calls counted', () => {
+  test.use({
+    stubs: {
+      git: `#!/bin/sh
+printf '%s\\n' "$*" >> "$MAESTRO_E2E_LOG.git"
+exec /usr/bin/git "$@"
+`
+    }
+  })
+
+  test('main is searched once for a squash, and again only when it moves', async ({
+    window,
+    profileDir
+  }) => {
+    const repoPath = join(profileDir, 'demo-repos', 'demo-api')
+    const merges = async (): Promise<number> => {
+      const log = await readFile(join(profileDir, 'agent-input.log.git'), 'utf8').catch(() => '')
+      return log.split('\n').filter((line) => line.startsWith('merge-tree')).length
+    }
+    await createSession(window, 'searched once')
+    const session = await sessionNamed(window, 'searched once')
+    await commit(session.path, 'README.md')
+    await commit(repoPath, 'unrelated.py')
+    await commit(repoPath, 'README.md.bak')
+    await refocus(window)
+    await window.waitForTimeout(3_000)
+    // Neither commit touches a file the branch changed.
+    expect(await merges()).toBe(0)
+
+    await writeFile(join(repoPath, 'README.md'), 'something else\n', 'utf8')
+    await exec('git', ['commit', '-qam', 'Touch the same file'], { cwd: repoPath })
+    await refocus(window)
+    await expect.poll(merges, { timeout: 15_000 }).toBe(1)
+    for (let i = 0; i < 3; i++) {
+      await refocus(window)
+      await window.waitForTimeout(1_000)
+    }
+    expect(await merges()).toBe(1)
+  })
+})
+
+test.describe('with GitHub', () => {
+  // `gh` answers from a file, and ssh runs the remote side here, on a bare repo in the profile.
+  test.use({
+    stubs: {
+      gh: `#!/bin/sh
+[ "$1 $2" = "pr list" ] || exit 1
+echo call >> "$MAESTRO_E2E_LOG.gh"
+cat "$MAESTRO_E2E_LOG.prs" 2>/dev/null || echo '[]'
+`,
+      ssh: `#!/bin/sh
+for last; do :; done
+cd "$(dirname "$MAESTRO_E2E_LOG")/github" && eval "$last"
+`
+    },
+    appEnv: { GIT_SSH_COMMAND: 'ssh', GIT_SSH_VARIANT: 'simple' }
+  })
+
+  test('a PR squashed with edits is found from its record on GitHub', async ({
+    window,
+    profileDir
+  }) => {
+    const repoPath = join(profileDir, 'demo-repos', 'demo-api')
+    const bare = join(profileDir, 'github', 'acme', 'demo-api.git')
+    await mkdir(bare, { recursive: true })
+    await exec('git', ['init', '-q', '--bare', bare])
+    await exec('git', ['remote', 'add', 'origin', 'git@github.com:acme/demo-api.git'], {
+      cwd: repoPath
+    })
+    // This process has no stand-in ssh, so the test pushes to the path and records it by hand.
+    const push = async (from: string, to: string): Promise<void> => {
+      await exec('git', ['push', '-q', bare, `${from}:refs/heads/${to}`], { cwd: repoPath })
+    }
+    await push('main', 'main')
+    await exec('git', ['update-ref', 'refs/remotes/origin/main', 'main'], { cwd: repoPath })
+
+    await createSession(window, 'edited squash')
+    const session = await sessionNamed(window, 'edited squash')
+    const mark = row(window, 'edited squash').locator('.sync')
+    await commit(session.path, 'edited.py')
+    await push(session.branch, session.branch)
+    await exec('git', ['update-ref', `refs/remotes/origin/${session.branch}`, session.branch], {
+      cwd: repoPath
+    })
+    await refocus(window)
+    await expect(mark).toHaveClass(/is-pushed/, { timeout: 15_000 })
+
+    // GitHub's side: the squash is edited on the way in, so no simulated merge can match it.
+    const clone = join(profileDir, 'github-clone')
+    await exec('git', ['clone', '-q', '-b', 'main', bare, clone])
+    await writeFile(join(clone, 'edited.py'), 'reworded in review\n', 'utf8')
+    await exec('git', ['add', '-A'], { cwd: clone })
+    await exec(
+      'git',
+      ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'Edited (#1)'],
+      { cwd: clone }
+    )
+    await exec('git', ['push', '-q', 'origin', 'main'], { cwd: clone })
+    const oid = async (cwd: string, ref: string): Promise<string> =>
+      (await exec('git', ['rev-parse', ref], { cwd })).stdout.trim()
+    const merged = await oid(clone, 'main')
+    await writeFile(
+      join(profileDir, 'agent-input.log.prs'),
+      JSON.stringify([
+        {
+          headRefName: session.branch,
+          headRefOid: await oid(repoPath, session.branch),
+          baseRefName: 'main',
+          mergeCommit: { oid: merged }
+        }
+      ]),
+      'utf8'
+    )
+    await exec('git', ['fetch', '-q', bare, 'main:refs/remotes/origin/main'], { cwd: repoPath })
+    await refocus(window)
+    await expect(mark).toHaveClass(/is-remote/, { timeout: 15_000 })
+    await expect(window.locator('.session__header .landing-chip')).toHaveText('On origin/main')
+
+    // Asked when the branch was pushed and when main moved, not on every pass.
+    const calls = (await readFile(join(profileDir, 'agent-input.log.gh'), 'utf8')).trim().split('\n')
+    expect(calls.length).toBeLessThanOrEqual(3)
+  })
 })

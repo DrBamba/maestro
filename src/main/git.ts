@@ -9,6 +9,7 @@ import type {
   ChangedFile,
   Commit,
   GitStatus,
+  Landed,
   Landing,
   MergeMode,
   PrStatus,
@@ -70,9 +71,13 @@ function gitBinary(): Promise<string> {
   return bin
 }
 
-async function git(cwd: string, args: string[]): Promise<string> {
+async function git(cwd: string, args: string[], env?: Record<string, string>): Promise<string> {
   try {
-    const { stdout } = await exec(await gitBinary(), args, { cwd, maxBuffer: MAX_BUFFER })
+    const { stdout } = await exec(await gitBinary(), args, {
+      cwd,
+      maxBuffer: MAX_BUFFER,
+      ...(env && { env: { ...process.env, ...env } })
+    })
     return stdout
   } catch (err) {
     const e = err as { stderr?: string; message: string }
@@ -81,9 +86,13 @@ async function git(cwd: string, args: string[]): Promise<string> {
 }
 
 /** Runs git but returns null instead of throwing — for probes where failure is a valid answer. */
-async function gitOrNull(cwd: string, args: string[]): Promise<string | null> {
+export async function gitOrNull(
+  cwd: string,
+  args: string[],
+  env?: Record<string, string>
+): Promise<string | null> {
   try {
-    return await git(cwd, args)
+    return await git(cwd, args, env)
   } catch {
     return null
   }
@@ -505,6 +514,14 @@ export interface Base {
   branch: string
   /** What reads it: the branch itself, or origin's copy while there is no local one. */
   ref: string
+  /** Where the session left the branch it was cut from, while that branch is still its base. */
+  fork?: string
+  /** The same commit once it was squashed onto this base, whose history does not have it. */
+  taken?: string
+}
+
+export async function isAncestor(cwd: string, older: string, newer: string): Promise<boolean> {
+  return (await gitOrNull(cwd, ['merge-base', '--is-ancestor', older, newer])) !== null
 }
 
 /**
@@ -517,12 +534,16 @@ export interface Base {
  * committing after the session is cut, and those commits are not the session's concern. A start
  * branch with nothing of its own when the session was cut forks on main already, so it never
  * becomes the base at all.
+ *
+ * `landed` is what a search found of the start branch squashed onto the default one. It holds even
+ * after the start branch is deleted, which is what usually follows a squash.
  */
 export async function resolveBase(
   cwd: string,
   branch: string,
   start: string | undefined,
-  defaultBranch: string
+  defaultBranch: string,
+  landed?: Landed
 ): Promise<Base> {
   const fallback = { branch: defaultBranch, ref: defaultBranch }
   if (!start || start === defaultBranch) return fallback
@@ -531,11 +552,16 @@ export async function resolveBase(
     : (await refExists(cwd, `refs/remotes/origin/${start}`))
       ? `origin/${start}`
       : null
-  if (!ref) return fallback
+  const squashed = async (): Promise<boolean> =>
+    landed !== undefined &&
+    (await isAncestor(cwd, landed.commit, defaultBranch)) &&
+    (await isAncestor(cwd, landed.tip, `refs/heads/${branch}`))
+  if (!ref) return (await squashed()) ? { ...fallback, taken: landed?.tip } : fallback
   const fork = (await gitOrNull(cwd, ['merge-base', `refs/heads/${branch}`, ref]))?.trim()
   if (!fork) return fallback
-  const landed = await gitOrNull(cwd, ['merge-base', '--is-ancestor', fork, defaultBranch])
-  return landed === null ? { branch: start, ref } : fallback
+  if (await isAncestor(cwd, fork, defaultBranch)) return fallback
+  if (landed?.tip === fork && (await squashed())) return { ...fallback, taken: fork }
+  return { branch: start, ref, fork }
 }
 
 async function refExists(cwd: string, ref: string): Promise<boolean> {
@@ -558,15 +584,49 @@ export async function createdFrom(repoPath: string, branch: string): Promise<str
 }
 
 /**
+ * The last commit in the worktree's history whose work the base has under another hash, or null.
+ *
+ * What comes after it is what is left to merge, so changes are read from here and a rebase replays
+ * from here. Not once the base itself was merged in since: that merge is the better place to count
+ * from, and replaying past it would replay the base's own commits.
+ */
+export async function landedFloor(
+  worktreePath: string,
+  base: Base,
+  landed: Landed | undefined
+): Promise<string | null> {
+  const tips: string[] = []
+  if (landed && (await isAncestor(worktreePath, landed.commit, base.ref))) tips.push(landed.tip)
+  if (base.taken) tips.push(base.taken)
+  if (tips.length === 0) return null
+  const fork = (await gitOrNull(worktreePath, ['merge-base', 'HEAD', base.ref]))?.trim()
+  if (!fork) return null
+  for (const tip of tips) {
+    if (
+      (await isAncestor(worktreePath, tip, 'HEAD')) &&
+      (await isAncestor(worktreePath, fork, tip))
+    ) {
+      return tip
+    }
+  }
+  return null
+}
+
+/**
  * The session's changes: everything the worktree has that the base branch does not,
  * committed or not, plus untracked files. Scoped from the merge-base so an out-of-date
  * base branch does not show up as the session's own work.
  */
-export async function status(worktreePath: string, base: Base): Promise<GitStatus> {
+export async function status(
+  worktreePath: string,
+  base: Base,
+  landed?: Landed
+): Promise<GitStatus> {
   const branch = await currentBranch(worktreePath)
 
   const mergeBaseOut = await gitOrNull(worktreePath, ['merge-base', 'HEAD', base.ref])
-  const mergeBase = mergeBaseOut?.trim() || null
+  const mergeBase =
+    (await landedFloor(worktreePath, base, landed)) ?? (mergeBaseOut?.trim() || null)
 
   const files = new Map<string, ChangedFile>()
 
@@ -649,7 +709,8 @@ export async function status(worktreePath: string, base: Base): Promise<GitStatu
     'rev-list',
     '--left-right',
     '--count',
-    `${base.ref}...HEAD`
+    `${base.ref}...HEAD`,
+    ...(base.taken ? [`^${base.taken}`] : [])
   ])
   if (counts) {
     const [b, a] = counts.trim().split(/\s+/).map(Number)
@@ -668,7 +729,7 @@ export async function status(worktreePath: string, base: Base): Promise<GitStatu
     deletions: list.reduce((sum, f) => sum + f.deletions, 0),
     unpushed: await unpushed(worktreePath, branch),
     incoming: await incoming(worktreePath, branch),
-    landing: await landing(worktreePath, branch, base.branch)
+    landing: await landing(worktreePath, branch, base, landed)
   }
 }
 
@@ -685,23 +746,26 @@ const OWN_TIP =
  *
  * The reflog rather than ancestry: a branch rebased onto main or with main merged in has main's
  * commits in its history, and those are on main without the session's work being there. A tip the
- * branch itself committed is the session's own, and once one is on the base, the work landed.
+ * branch itself committed is the session's own, and once one is on the base, the work landed. A
+ * squash puts none there; `landed` is what `landings.ts` found of one.
  */
 export async function branchSync(
   worktreePath: string,
   branch: string,
-  base: Base
+  base: Base,
+  landed?: Landed
 ): Promise<BranchSync> {
   const counts = await gitOrNull(worktreePath, [
     'rev-list',
     '--count',
-    `${base.ref}..refs/heads/${branch}`
+    `${base.ref}..refs/heads/${branch}`,
+    ...(base.taken ? [`^${base.taken}`] : [])
   ])
   return {
     base: base.branch,
     ahead: Number(counts?.trim()) || 0,
     unpushed: await unpushed(worktreePath, branch),
-    landing: await landing(worktreePath, branch, base.branch)
+    landing: await landing(worktreePath, branch, base, landed)
   }
 }
 
@@ -796,11 +860,11 @@ export async function pullBranch(
   }
 }
 
-async function landing(
+/** The commits the branch made itself, and the one it began at. Null without any of its own. */
+export async function ownTips(
   worktreePath: string,
-  branch: string,
-  baseBranch: string
-): Promise<Landing | null> {
+  branch: string
+): Promise<{ tips: Set<string>; start: string } | null> {
   const log = await gitOrNull(worktreePath, [
     'reflog',
     'show',
@@ -819,25 +883,39 @@ async function landing(
   )
   if (tips.size === 0) return null
   // The oldest entry is where the branch began, so the base's commits from before it are skipped.
-  const start = entries[entries.length - 1].slice(0, 40)
+  return { tips, start: entries[entries.length - 1].slice(0, 40) }
+}
+
+async function landing(
+  worktreePath: string,
+  branch: string,
+  base: Base,
+  landed: Landed | undefined
+): Promise<Landing | null> {
+  const own = await ownTips(worktreePath, branch)
+  if (!own) return null
 
   for (const [where, ref] of [
-    ['remote', `origin/${baseBranch}`],
-    ['local', baseBranch]
+    ['remote', `origin/${base.branch}`],
+    ['local', base.branch]
   ] as const) {
     const onBase = await gitOrNull(worktreePath, [
       'rev-list',
       '--max-count=5000',
       ref,
-      `^${start}`,
+      `^${own.start}`,
       '--'
     ])
-    if (!onBase?.split('\n').some((hash) => tips.has(hash))) continue
+    const squashed = landed && (await isAncestor(worktreePath, landed.commit, ref))
+    if (!squashed && !onBase?.split('\n').some((hash) => own.tips.has(hash))) continue
     const after = await gitOrNull(worktreePath, [
       'rev-list',
       '--count',
       '--no-merges',
-      `${ref}..refs/heads/${branch}`
+      `${ref}..refs/heads/${branch}`,
+      // The squashed commits themselves are not on the ref, and are not work since either.
+      ...(squashed ? [`^${landed.tip}`] : []),
+      ...(base.taken ? [`^${base.taken}`] : [])
     ])
     return {
       where,
@@ -880,11 +958,15 @@ export async function hasUncommittedChanges(worktreePath: string): Promise<boole
 /**
  * Brings the session branch up to date with base. Leaves the worktree mid-operation on
  * conflict so the user can resolve in the editor or hand it to Claude.
+ *
+ * `floor` is a commit whose work the base already has — see {@link landedFloor}. A rebase replays
+ * only what follows it; replaying squashed commits onto their own squash would conflict.
  */
 export async function integrate(
   worktreePath: string,
   baseBranch: string,
-  mode: MergeMode
+  mode: MergeMode,
+  floor: string | null
 ): Promise<{ ok: boolean; conflicts: string[]; message: string }> {
   if (await hasUncommittedChanges(worktreePath)) {
     return {
@@ -895,7 +977,7 @@ export async function integrate(
   }
   try {
     if (mode === 'rebase') {
-      await git(worktreePath, ['rebase', baseBranch])
+      await git(worktreePath, floor ? ['rebase', '--onto', baseBranch, floor] : ['rebase', baseBranch])
     } else {
       await git(worktreePath, ['merge', '--no-ff', baseBranch])
     }
@@ -977,7 +1059,7 @@ export function parseRemote(url: string | null): string | null {
   return m ? m[1] : null
 }
 
-async function gh(cwd: string, args: string[]): Promise<string> {
+export async function gh(cwd: string, args: string[]): Promise<string> {
   try {
     // As the repo's own GitHub account, when one is set; gh reads no git config to find it.
     const env = { ...process.env, ...(await githubEnv(cwd)) }

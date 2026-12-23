@@ -33,6 +33,7 @@ import { THEMES, type ThemeName } from '@shared/theme'
 import { onSystemThemeChange, resolvedTheme, syncNativeTheme } from './theme'
 import { store } from './store'
 import * as git from './git'
+import { findLandings } from './landings'
 import { ptys } from './pty'
 import { agentStates, installHooks } from './agentState'
 import { codeServer } from './codeServer'
@@ -330,7 +331,13 @@ function requireSession(sessionId: string): { session: Session; repo: Repo } | n
 
 /** What a session's status counts from and its Merge and PR target — see `git.resolveBase`. */
 function baseOf(session: Session, repo: Repo): Promise<git.Base> {
-  return git.resolveBase(session.worktreePath, session.branch, session.base, repo.defaultBranch)
+  return git.resolveBase(
+    session.worktreePath,
+    session.branch,
+    session.base,
+    repo.defaultBranch,
+    session.baseLanded
+  )
 }
 
 /** For the handlers that only need a working directory: the terminals, the editor, the agent. */
@@ -706,7 +713,8 @@ export function registerIpc(): void {
     const ctx = requireSession(sessionId)
     if (!ctx) return null
     try {
-      return await git.status(ctx.session.worktreePath, await baseOf(ctx.session, ctx.repo))
+      const base = await baseOf(ctx.session, ctx.repo)
+      return await git.status(ctx.session.worktreePath, base, ctx.session.landed)
     } catch {
       return null
     }
@@ -721,18 +729,23 @@ export function registerIpc(): void {
           const repo = store.repo(session.repoId)
           if (!repo) return null
           try {
+            const base = await baseOf(session, repo)
             const sync = await git.branchSync(
               session.worktreePath,
               session.branch,
-              await baseOf(session, repo)
+              base,
+              session.landed
             )
-            return [session.id, sync] as const
+            return { session, repo, base, sync }
           } catch {
             return null
           }
         })
     )
-    return Object.fromEntries(entries.filter((entry) => entry !== null))
+    const found = entries.filter((entry) => entry !== null)
+    // Not awaited: the marks show what git says now, and a squash it finds is pushed when it does.
+    void findLandings(found, pushSessions)
+    return Object.fromEntries(found.map(({ session, sync }) => [session.id, sync]))
   })
 
   ipcMain.handle('git:commits', async (_e, sessionId: string): Promise<Commit[]> => {
@@ -757,7 +770,8 @@ export function registerIpc(): void {
     if (!ctx) return { ok: false, conflicts: [], message: 'Session not found.' }
 
     const base = await baseOf(ctx.session, ctx.repo)
-    const integrated = await git.integrate(ctx.session.worktreePath, base.ref, input.mode)
+    const floor = await git.landedFloor(ctx.session.worktreePath, base, ctx.session.landed)
+    const integrated = await git.integrate(ctx.session.worktreePath, base.ref, input.mode, floor)
     if (!integrated.ok) {
       return { ok: false, conflicts: integrated.conflicts, message: integrated.message }
     }
