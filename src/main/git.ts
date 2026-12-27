@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { accessSync, constants } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
-import { join, basename, dirname } from 'node:path'
+import { readFile, rm, stat } from 'node:fs/promises'
+import { join, basename, dirname, resolve } from 'node:path'
 import type {
   BranchSync,
   ChangeKind,
@@ -271,7 +271,18 @@ export async function isRemoteRef(repoPath: string, ref: string): Promise<boolea
  * The timeout is the point of the direct exec — a fetch that hangs on credentials would otherwise
  * never settle, and this runs while a dialog is open waiting for it.
  */
-export async function fetchRemotes(repoPath: string): Promise<boolean> {
+export function fetchRemotes(repoPath: string): Promise<boolean> {
+  // Two fetches of one repo race for the same ref locks and one fails, so callers share one.
+  const running = fetches.get(repoPath)
+  if (running) return running
+  const started = fetchAll(repoPath).finally(() => fetches.delete(repoPath))
+  fetches.set(repoPath, started)
+  return started
+}
+
+const fetches = new Map<string, Promise<boolean>>()
+
+async function fetchAll(repoPath: string): Promise<boolean> {
   try {
     await exec('git', ['fetch', '--all', '--prune', '--quiet'], {
       cwd: repoPath,
@@ -543,7 +554,9 @@ export async function resolveBase(
   branch: string,
   start: string | undefined,
   defaultBranch: string,
-  landed?: Landed
+  landed?: Landed,
+  /** Where to look for landed work, when origin's copy of the default branch is ahead of it. */
+  defaultRef = defaultBranch
 ): Promise<Base> {
   const fallback = { branch: defaultBranch, ref: defaultBranch }
   if (!start || start === defaultBranch) return fallback
@@ -554,12 +567,12 @@ export async function resolveBase(
       : null
   const squashed = async (): Promise<boolean> =>
     landed !== undefined &&
-    (await isAncestor(cwd, landed.commit, defaultBranch)) &&
+    (await isAncestor(cwd, landed.commit, defaultRef)) &&
     (await isAncestor(cwd, landed.tip, `refs/heads/${branch}`))
   if (!ref) return (await squashed()) ? { ...fallback, taken: landed?.tip } : fallback
   const fork = (await gitOrNull(cwd, ['merge-base', `refs/heads/${branch}`, ref]))?.trim()
   if (!fork) return fallback
-  if (await isAncestor(cwd, fork, defaultBranch)) return fallback
+  if (await isAncestor(cwd, fork, defaultRef)) return fallback
   if (landed?.tip === fork && (await squashed())) return { ...fallback, taken: fork }
   return { branch: start, ref, fork }
 }
@@ -814,7 +827,8 @@ export async function incoming(cwd: string, branch: string): Promise<number | nu
 export async function pullBranch(
   repoPath: string,
   branch: string,
-  options: { rebase: boolean }
+  /** `merge` keeps the merges a branch already has, which a rebase would flatten and replay. */
+  options: { rebase: boolean; merge?: boolean }
 ): Promise<PullResult> {
   const fail = (message: string, conflicts: string[] = []): PullResult => ({
     ok: false,
@@ -845,13 +859,14 @@ export async function pullBranch(
     if (await hasUncommittedChanges(holder)) {
       return fail(`${branch} has ${own} origin does not. Commit your changes, then pull.`)
     }
-    await git(holder, ['rebase', remote])
+    await git(holder, options.merge ? ['merge', '--no-edit', remote] : ['rebase', remote])
     return { ok: true, pulled: behind, conflicts: [], message: '' }
   } catch (err) {
     const stderr = err instanceof GitError ? err.stderr : String(err)
     const list = holder ? await conflicts(holder) : []
     if (list.length) {
-      return fail(`Rebase stopped on ${list.length} conflicted file${list.length === 1 ? '' : 's'}`, list)
+      const what = options.merge ? 'Merge' : 'Rebase'
+      return fail(`${what} stopped on ${list.length} conflicted file${list.length === 1 ? '' : 's'}`, list)
     }
     if (/would be overwritten/.test(stderr)) {
       return fail('Uncommitted changes touch the incoming files. Commit them, then pull.')
@@ -1025,6 +1040,125 @@ export async function landOnBase(
     const stderr = err instanceof GitError ? err.stderr : String(err)
     return { ok: false, message: stderr.split('\n')[0] || 'Merge failed', command: '' }
   }
+}
+
+// ── keeping a session up to date ─────────────────────────────────────────────
+
+/** Two refs' commits in one call, since this is all most passes over a session need. */
+export async function resolveCommits(cwd: string, refs: string[]): Promise<(string | null)[]> {
+  const all = await gitOrNull(cwd, ['rev-parse', ...refs])
+  if (all) return all.trim().split('\n')
+  return Promise.all(
+    refs.map(async (ref) => (await gitOrNull(cwd, ['rev-parse', '--verify', '--quiet', ref]))?.trim() || null)
+  )
+}
+
+/** Commits in `to` that `from` lacks. */
+export async function commitsBetween(cwd: string, from: string, to: string): Promise<number> {
+  return (await countRange(cwd, `${from}..${to}`)) ?? 0
+}
+
+/** What `theirs` changed since it forked from `ours`. */
+export async function incomingFiles(cwd: string, ours: string, theirs: string): Promise<string[]> {
+  const out = await gitOrNull(cwd, ['diff', '--name-only', '-z', `${ours}...${theirs}`])
+  return out ? out.split('\0').filter(Boolean) : []
+}
+
+/**
+ * Merges two commits without touching any checkout: the merged tree, or the files that conflict.
+ * Throws when git could not attempt it at all.
+ */
+export async function mergeTrees(
+  cwd: string,
+  ours: string,
+  theirs: string
+): Promise<{ tree: string } | { conflicts: string[] }> {
+  const args = ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', ours, theirs]
+  try {
+    const { stdout } = await exec(await gitBinary(), args, { cwd, maxBuffer: MAX_BUFFER })
+    return { tree: stdout.split('\0')[0] }
+  } catch (err) {
+    // 1 is "merged with conflicts"; anything else is a failure to merge.
+    const e = err as { code?: number; stdout?: string; stderr?: string; message: string }
+    if (e.code !== 1) throw new GitError(`git merge-tree failed: ${e.message}`, e.stderr ?? '')
+    return { conflicts: (e.stdout ?? '').split('\0').slice(1).filter(Boolean) }
+  }
+}
+
+export async function commitMerge(
+  cwd: string,
+  tree: string,
+  parents: [string, string],
+  message: string
+): Promise<string> {
+  const args = ['commit-tree', tree, '-p', parents[0], '-p', parents[1], '-m', message]
+  return (await git(cwd, args)).trim()
+}
+
+/**
+ * Moves a checked-out branch forward to a commit that contains it. Git leaves uncommitted files the
+ * commit does not touch as they are, and refuses, changing nothing, when it would overwrite one.
+ */
+export async function fastForward(
+  cwd: string,
+  commit: string
+): Promise<'done' | 'overlap'> {
+  try {
+    // A user's `merge.autoStash` would turn that refusal into conflict markers in their files.
+    await git(cwd, ['merge', '--ff-only', '--no-autostash', commit])
+    return 'done'
+  } catch (err) {
+    if (err instanceof GitError && /would be overwritten/.test(err.stderr)) return 'overlap'
+    throw err
+  }
+}
+
+/** Uncommitted paths as git lists them. Takes no lock, so it cannot get in an agent's way. */
+export async function uncommitted(cwd: string): Promise<string[]> {
+  const out = await git(cwd, [
+    '--no-optional-locks',
+    'status',
+    '--porcelain',
+    '--no-renames',
+    '--untracked-files=all',
+    '-z'
+  ])
+  return out.split('\0').filter(Boolean)
+}
+
+/** A merge, rebase, cherry-pick or revert is part-way through, or another git holds the index. */
+export async function midOperation(cwd: string): Promise<boolean> {
+  const names = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'index.lock']
+  const paths = await git(cwd, ['rev-parse', ...names.flatMap((name) => ['--git-path', name])])
+  const found = await Promise.all(
+    paths.trim().split('\n').map((path) => stat(resolve(cwd, path)).then(() => true, () => false))
+  )
+  return found.includes(true)
+}
+
+/** When this checkout's HEAD last moved — a commit, a checkout, a pull. */
+export async function headMovedAt(cwd: string): Promise<number> {
+  const path = (await gitOrNull(cwd, ['rev-parse', '--git-path', 'logs/HEAD']))?.trim()
+  if (!path) return 0
+  return stat(resolve(cwd, path)).then((info) => info.mtimeMs, () => 0)
+}
+
+/** A checkout on no branch, for work whose result is handed over as a commit. */
+export async function addDetachedWorktree(repoPath: string, path: string, commit: string): Promise<void> {
+  await git(repoPath, ['worktree', 'add', '--detach', path, commit])
+}
+
+/** Removes a checkout Maestro made for itself, whatever is in it. */
+export async function dropWorktree(repoPath: string, path: string): Promise<void> {
+  await gitOrNull(repoPath, ['worktree', 'remove', '--force', path])
+  await rm(path, { recursive: true, force: true })
+  await forgetWorktree(repoPath, path)
+}
+
+/** Starts a merge and leaves it open for someone to finish, conflicts and all. */
+export async function openMerge(cwd: string, commit: string, message: string): Promise<void> {
+  // Exits 1 on conflicts, which is why this is being called.
+  await gitOrNull(cwd, ['merge', '--no-ff', '--no-commit', '-m', message, commit])
 }
 
 /** Stages and commits everything in a worktree — the "commit first" escape before archiving. */

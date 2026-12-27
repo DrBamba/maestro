@@ -7,7 +7,7 @@ import { ptys } from './pty'
 import { agentStates } from './agentState'
 import { codeServer } from './codeServer'
 import { titleWatcher } from './autoTitle'
-import { registerIpc, restoreAgentStates, wireAgentStates, wireAutoTitle, wireTheme } from './ipc'
+import { registerIpc, restoreAgentStates, wireAgentStates, wireAutoTitle, wireKeepUp, wireTheme } from './ipc'
 import { resolvedTheme } from './theme'
 import { THEMES } from '@shared/theme'
 import { configureProfile, profile, resolveSourceLabel } from './profile'
@@ -17,6 +17,7 @@ import { recordBases } from './sessions'
 import { platformOf } from '@shared/platform'
 import { matchShortcut, reachesEditor } from '@shared/shortcuts'
 import { updater } from './updater'
+import { stopKeepUp } from './keepUp'
 import { cancelPickIn, commentChord, isCommentChord } from './review'
 
 const platform = platformOf(process.platform)
@@ -257,6 +258,7 @@ void app.whenReady().then(async () => {
   restoreAgentStates()
   wireAgentStates()
   wireAutoTitle()
+  wireKeepUp()
   registerIpc()
   createWindow()
   updater.start({ window: () => mainWindow, prepareRelaunch, restart: restartForUpdate })
@@ -292,6 +294,7 @@ function restartForUpdate(): void {
 function prepareRelaunch(): void {
   shuttingDown = true
   updater.stop()
+  stopKeepUp()
   agentStates.stop()
   titleWatcher.stop()
   codeServer.stop()
@@ -333,6 +336,7 @@ app.on('before-quit', (event) => {
     for (const id of working) store.updateSession(id, { interruptedAt: now })
 
     shuttingDown = true
+    stopKeepUp()
     // Frozen before the agents are killed, so their dying does not overwrite what they were doing.
     agentStates.stop()
     await ptys.shutdown()

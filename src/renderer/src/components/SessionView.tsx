@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ClaudeLaunch, GitStatus, Preferences, Repo, Session } from '@shared/types'
+import type { ClaudeLaunch, GitStatus, KeepUpStatus, Preferences, Repo, Session } from '@shared/types'
 import { isLocal } from '@shared/types'
 import type { ThemeName } from '@shared/theme'
 import TerminalView from './TerminalView'
@@ -23,8 +23,9 @@ import {
   tabGroupIds,
   type LayoutNode
 } from '../lib/layout'
-import { aheadBehind, filesChanged, homeRelative } from '../lib/format'
+import { filesChanged, homeRelative } from '../lib/format'
 import { LandingChip, PushChip } from './Landing'
+import { KeepUpChip, UpdateDock } from './KeepUp'
 import { mac, useShortcuts } from '../lib/shortcuts'
 import { chordHint } from '@shared/shortcuts'
 
@@ -169,6 +170,8 @@ interface SessionViewProps {
   onPull: (sessionId: string) => Promise<void>
   /** Starts another session that carries on this one's conversation. */
   onSplit: (sessionId: string) => void
+  /** Where its updates from the base stand, while it keeps up with it. */
+  keepUp: KeepUpStatus | undefined
   /** Tabs whose terminal is still running from before this window, as `<sessionId>:<tab key>`. */
   heldTerminals: ReadonlySet<string>
   /** What the previous window stashed about this session, if there was one. */
@@ -205,6 +208,7 @@ export default function SessionView({
   onNotice,
   onPull,
   onSplit,
+  keepUp,
   heldTerminals,
   restored,
   arranged,
@@ -511,6 +515,12 @@ export default function SessionView({
     }
     await refresh()
   }, [onPull, session.id, refresh])
+
+  // The files and counts just changed under the header, so it does not wait for the next poll.
+  const updatedAt = keepUp?.last?.at
+  useEffect(() => {
+    if (updatedAt && active) void refresh()
+  }, [updatedAt, active, refresh])
 
   // ── editor ────────────────────────────────────────────────────────────────
   const attachEditor = useCallback(
@@ -1003,10 +1013,13 @@ export default function SessionView({
             )}
             {/* Once anything has landed, where it went and what came after is what is left. */}
             {status?.landing && <LandingChip landing={status.landing} />}
-            {status && !status.landing && (
-              <span style={{ whiteSpace: 'nowrap' }} data-tip={`Commits ahead of and behind ${status.base}`}>
-                {aheadBehind(status.ahead, status.behind)}
-              </span>
+            {repo && (
+              <KeepUpChip
+                session={session}
+                status={keepUp}
+                git={status}
+                base={status?.base ?? repo.defaultBranch}
+              />
             )}
             {status && !status.landing && (
               <span style={{ whiteSpace: 'nowrap' }}>{filesChanged(status.files.length)}</span>
@@ -1102,6 +1115,10 @@ export default function SessionView({
           consolePanes.current.get(comment.tab)?.reveal(comment.id)
         }}
       />
+
+      {keepUp?.run && (
+        <UpdateDock key={keepUp.run} session={session} status={keepUp} theme={theme} active={active} />
+      )}
 
       <footer className="session__footer">
         <button

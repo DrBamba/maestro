@@ -17,6 +17,7 @@ import type {
   Commit,
   BranchSync,
   GitStatus,
+  KeepUpStatus,
   MergeInput,
   MergeResult,
   PullResult,
@@ -63,6 +64,8 @@ export interface Snapshot {
   windowState: Record<string, unknown>
   /** How each session's tabs were last arranged, by session id. Survives a quit, unlike the stash. */
   arrangements: Record<string, unknown>
+  /** Sessions that keep up with their base, and where each stands. */
+  keepUps: Record<string, KeepUpStatus>
 }
 
 /** A terminal handed to a tab. All but `id` are set only when it was already running before. */
@@ -190,10 +193,11 @@ const api = {
       base?: string,
       mode?: StartMode,
       launch?: LaunchSettings,
+      keepUpdated?: boolean,
       /** A session whose conversation the new one carries on from. */
       splitFrom?: string
     ): Promise<{ session?: Session; error?: string }> =>
-      ipcRenderer.invoke('session:create', repoId, name, base, mode, launch, splitFrom),
+      ipcRenderer.invoke('session:create', repoId, name, base, mode, launch, keepUpdated, splitFrom),
     /**
      * Opens a plain folder — no repo, no worktree, no branch. Maestro creates the directory under
      * its own root unless `path` names one that already exists; `text` is the opening message for
@@ -258,6 +262,20 @@ const api = {
       ipcRenderer.invoke('git:prStatus', sessionId)
   },
 
+  /** Merging a base's new commits into its sessions as they arrive. */
+  keepUp: {
+    set: (sessionId: string, on: boolean): Promise<void> =>
+      ipcRenderer.invoke('keepUp:set', sessionId, on),
+    /** Takes the waiting commits without waiting for a pause. */
+    now: (sessionId: string): Promise<void> => ipcRenderer.invoke('keepUp:now', sessionId),
+    /** Passes on the commits there are now; later ones are offered again. */
+    skip: (sessionId: string): Promise<void> => ipcRenderer.invoke('keepUp:skip', sessionId),
+    retry: (sessionId: string): Promise<void> => ipcRenderer.invoke('keepUp:retry', sessionId),
+    /** Null once a session no longer keeps up. */
+    onStatus: (cb: (e: { sessionId: string; status: KeepUpStatus | null }) => void) =>
+      subscribe('keepUp:status', cb)
+  },
+
   pty: {
     claude: (
       sessionId: string,
@@ -281,6 +299,8 @@ const api = {
       cols: number,
       rows: number
     ): Promise<PtyAttach | null> => ipcRenderer.invoke('pty:script', sessionId, tab, scriptId, cols, rows),
+    /** The agent merging a session's update, when there is one. */
+    update: (sessionId: string): Promise<PtyAttach | null> => ipcRenderer.invoke('pty:update', sessionId),
     write: (id: string, data: string): void => ipcRenderer.send('pty:write', id, data),
     resize: (id: string, cols: number, rows: number): void =>
       ipcRenderer.send('pty:resize', id, cols, rows),

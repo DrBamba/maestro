@@ -168,12 +168,37 @@ function stopFailureCommand(): string {
   )
 }
 
+/** Where a note for a session's Claude waits until one of its hooks picks it up. */
+export function noticeFileFor(sessionId: string): string {
+  return join(stateDir(), `${sessionId}.notice`)
+}
+
+/**
+ * Hands a waiting note to Claude as context, once. The file holds a JSON string, so it goes into the
+ * answer as it is. Moved before it is read, so two hooks firing together cannot both deliver it.
+ *
+ * A sub-agent's tool calls run the same hooks and would swallow a note meant for the session, so a
+ * payload naming an agent leaves it for the next one.
+ */
+function noticeCommand(event: string): string {
+  return (
+    `[ -n "$${STATE_FILE_ENV}" ] || exit 0; ` +
+    `note="\${${STATE_FILE_ENV}%.state}.notice"; [ -f "$note" ] || exit 0; ` +
+    `${readPayload('payload')}; ` +
+    `case "$payload" in *'"agent_id"'*) exit 0 ;; esac; ` +
+    `mv "$note" "$note.$$" 2>/dev/null || exit 0; ` +
+    `printf '{"hookSpecificOutput":{"hookEventName":"${event}","additionalContext":%s}}' "$(cat "$note.$$")"; ` +
+    `rm -f "$note.$$"; exit 0`
+  )
+}
+
 interface HookEntry {
   matcher?: string
   hooks: { type: 'command'; command: string }[]
 }
 
-function maestroHooks(): Record<string, HookEntry[]> {
+/** The hooks that report what an agent is doing. */
+export function stateHooks(): Record<string, HookEntry[]> {
   const out: Record<string, HookEntry[]> = {}
   for (const [event, state] of Object.entries(EVENT_STATE)) {
     out[event] = [{ hooks: [{ type: 'command', command: wordCommand(state) }] }]
@@ -183,6 +208,15 @@ function maestroHooks(): Record<string, HookEntry[]> {
   out.Notification = [{ hooks: [{ type: 'command', command: notificationCommand() }] }]
   out.SubagentStart = [{ hooks: [{ type: 'command', command: subagentOpenCommand() }] }]
   out.SubagentStop = [{ hooks: [{ type: 'command', command: subagentCloseCommand() }] }]
+  return out
+}
+
+/** Those, plus the ones that carry notes to a session's own Claude. */
+function maestroHooks(): Record<string, HookEntry[]> {
+  const out = stateHooks()
+  for (const event of ['UserPromptSubmit', 'PostToolUse']) {
+    out[event].push({ hooks: [{ type: 'command', command: noticeCommand(event) }] })
+  }
   return out
 }
 
@@ -506,6 +540,7 @@ class Watcher extends EventEmitter {
     // The history goes with it. Archiving is reversible, and a restored session that replayed a
     // file from before it was archived would come back wearing whatever it wore then.
     void rm(stateFileFor(sessionId), { force: true })
+    void rm(noticeFileFor(sessionId), { force: true })
   }
 
   /** Freezes the states as they are and stops watching. Called before the agents are killed. */

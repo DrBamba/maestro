@@ -30,6 +30,8 @@ export interface SpawnOptions {
   cols: number
   rows: number
   env?: Record<string, string>
+  /** Started by main with no tab showing it yet; one can claim it later. */
+  unclaimed?: boolean
   /** Called in the main process when the process exits, in addition to the renderer event. */
   onExit?: (exitCode: number) => void
 }
@@ -236,7 +238,7 @@ export class PtyManager {
       signal: null,
       tail: '',
       exitHandled: false,
-      claimed: true
+      claimed: !opts.unclaimed
     })
     this.setSize(id, opts.cols, opts.rows)
     if (opts.onExit) this.exitHandlers.set(id, opts.onExit)

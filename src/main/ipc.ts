@@ -12,6 +12,7 @@ import type {
   Commit,
   BranchSync,
   GitStatus,
+  KeepUpStatus,
   MergeInput,
   MergeResult,
   PrInput,
@@ -44,6 +45,18 @@ import { listConversations } from './claudeHistory'
 import { profile, sourceLabel, type Profile } from './profile'
 import { titleWatcher } from './autoTitle'
 import { updater } from './updater'
+import {
+  baseOf,
+  dropNote,
+  keepUpStatuses,
+  noteAgentState,
+  retryUpdate,
+  setKeepUpdated,
+  skipUpdate,
+  startKeepUp,
+  updateNow,
+  updateSlot
+} from './keepUp'
 import { createSetupScript, setupScriptIn, SETUP_SCRIPT_REL } from './setupScript'
 import {
   adoptGuessedAccount,
@@ -122,6 +135,8 @@ export interface Snapshot {
   windowState: Record<string, unknown>
   /** How each session's tabs were last arranged, by session id. Survives a quit, unlike the stash. */
   arrangements: Record<string, unknown>
+  /** Sessions that keep up with their base, and where each stands. */
+  keepUps: Record<string, KeepUpStatus>
 }
 
 const APP_STARTED_AT = Date.now()
@@ -238,7 +253,10 @@ function isBeingWatched(sessionId: string): boolean {
 
 /** Dock badge counts everything wanting the user's eyes (PLAN.md §3.5). */
 function refreshBadge(): void {
-  const waiting = store.sessions.filter((s) => !s.archived && unseen.has(s.id)).length
+  const updates = keepUpStatuses()
+  const waiting = store.sessions.filter(
+    (s) => !s.archived && (unseen.has(s.id) || updates[s.id]?.phase === 'asking')
+  ).length
   if (platformOf(process.platform) === 'mac' && app.dock) {
     app.dock.setBadge(waiting > 0 ? String(waiting) : '')
     return
@@ -269,6 +287,8 @@ export function wireAutoTitle(): void {
 
 export function wireAgentStates(): void {
   agentStates.on('state', (sessionId: string, { state, detail }: AgentStatus) => {
+    // An update's agent is part of its session, and reports through it.
+    if (noteAgentState(sessionId)) return
     const session = store.session(sessionId)
     if (session) store.updateSession(sessionId, { lastActivity: Date.now() })
 
@@ -318,6 +338,28 @@ export function wireAgentStates(): void {
   })
 }
 
+/** Shows where each session's updates stand, and calls the user over when one needs them. */
+export function wireKeepUp(): void {
+  const asked = new Map<string, string>()
+  startKeepUp({
+    onApplied: pushSessions,
+    onStatus: (sessionId, status) => {
+      broadcast('keepUp:status', { sessionId, status })
+      refreshBadge()
+      if (status?.phase !== 'asking' || asked.get(sessionId) === status.run) return
+      // Once per agent: answering it and being asked again is a conversation already open.
+      asked.set(sessionId, status.run ?? '')
+      const session = store.session(sessionId)
+      if (!session || !Notification.isSupported() || isBeingWatched(sessionId)) return
+      new Notification({
+        title: session.name,
+        body: `The update from ${status.base} needs a decision`,
+        silent: false
+      }).show()
+    }
+  })
+}
+
 /**
  * A session and the repo behind it — for the handlers that genuinely need git. A local session has
  * no repo, so this returns null for one, and those handlers decline exactly as they already did for
@@ -329,17 +371,6 @@ function requireSession(sessionId: string): { session: Session; repo: Repo } | n
   const repo = store.repo(session.repoId)
   if (!repo) return null
   return { session, repo }
-}
-
-/** What a session's status counts from and its Merge and PR target — see `git.resolveBase`. */
-function baseOf(session: Session, repo: Repo): Promise<git.Base> {
-  return git.resolveBase(
-    session.worktreePath,
-    session.branch,
-    session.base,
-    repo.defaultBranch,
-    session.baseLanded
-  )
 }
 
 /** For the handlers that only need a working directory: the terminals, the editor, the agent. */
@@ -368,7 +399,8 @@ export function registerIpc(): void {
       appStartedAt: APP_STARTED_AT,
       heldTerminals: ptys.heldSlots(),
       windowState: await ptys.stashGet(),
-      arrangements: store.arrangements
+      arrangements: store.arrangements,
+      keepUps: keepUpStatuses()
     }
   })
 
@@ -492,13 +524,19 @@ export function registerIpc(): void {
       base?: string,
       mode?: StartMode,
       launch?: LaunchSettings,
+      keepUpdated?: boolean,
       splitFrom?: string
     ) => {
       // A repo added before accounts were guessed gets its guess here, ahead of the agent's GH_TOKEN.
       const repo = store.repo(repoId)
       if (repo) await adoptGuessedAccount(repo.path)
       const result = await createSession(repoId, name, base, mode, launch, splitFrom)
-      if (result.session) pushSessions()
+      if (result.session) {
+        // Remembered, so the next session starts from the same answer.
+        store.updatePreferences({ keepUpdated: keepUpdated || undefined })
+        if (keepUpdated) setKeepUpdated(result.session.id, true)
+        pushSessions()
+      }
       return result
     }
   )
@@ -817,7 +855,10 @@ export function registerIpc(): void {
   ipcMain.handle('git:pull', async (_e, sessionId: string): Promise<PullResult> => {
     const ctx = requireSession(sessionId)
     if (!ctx) return { ok: false, pulled: 0, conflicts: [], message: 'Session not found.' }
-    return git.pullBranch(ctx.repo.path, ctx.session.branch, { rebase: true })
+    return git.pullBranch(ctx.repo.path, ctx.session.branch, {
+      rebase: true,
+      merge: ctx.session.tookUpdates
+    })
   })
 
   ipcMain.handle('git:createPr', async (_e, input: PrInput): Promise<PrResult> => {
@@ -837,6 +878,17 @@ export function registerIpc(): void {
     if (!ctx) return null
     return git.prStatus(ctx.session.worktreePath, ctx.session.branch)
   })
+
+  // ── keeping up with the base ────────────────────────────────────────────────
+  ipcMain.handle('keepUp:set', (_e, sessionId: string, on: boolean) => {
+    setKeepUpdated(sessionId, on)
+    pushSessions()
+  })
+  ipcMain.handle('keepUp:now', (_e, sessionId: string) => updateNow(sessionId))
+  ipcMain.handle('keepUp:skip', (_e, sessionId: string) => skipUpdate(sessionId))
+  ipcMain.handle('keepUp:retry', (_e, sessionId: string) => retryUpdate(sessionId))
+  // Only ever picked up, never started from here: the agent runs whether or not it is on screen.
+  ipcMain.handle('pty:update', (_e, sessionId: string) => ptys.claim(updateSlot(sessionId)))
 
   // ── terminals ───────────────────────────────────────────────────────────────
   ipcMain.handle(
@@ -914,6 +966,9 @@ export function registerIpc(): void {
           store.updateSession(sessionId, { initialPrompt: undefined })
         }
       }
+
+      // A note lists files that changed since Claude read them, and this one has read none.
+      if (effective.mode === 'new') await dropNote(sessionId)
 
       // The opening message is also what Claude titles the conversation from, so this is the
       // moment the session's real name becomes obtainable. Watching is a no-op once it is named.

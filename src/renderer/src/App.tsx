@@ -8,6 +8,7 @@ import type {
   DisposeOptions,
   RemoveRepoOptions,
   GitStatus,
+  KeepUpStatus,
   LaunchSettings,
   MergeMode,
   NewRepoOptions,
@@ -39,6 +40,7 @@ import DeleteFolderDialog from './components/DeleteFolderDialog'
 import SettingsDialog from './components/SettingsDialog'
 import AboutDialog from './components/AboutDialog'
 import Tooltip from './components/Tooltip'
+import { needsUser, showUpdate } from './components/KeepUp'
 import type { EditorHandle } from './components/EditorPane'
 import type { ThemeName } from '@shared/theme'
 import { initialTheme } from './theme'
@@ -148,6 +150,7 @@ export default function App(): React.JSX.Element {
     )
   }, [])
   const [syncs, setSyncs] = useState<Record<string, BranchSync>>({})
+  const [keepUps, setKeepUps] = useState<Record<string, KeepUpStatus>>({})
   const [remote, setRemote] = useState<string | null>(null)
 
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -180,6 +183,7 @@ export default function App(): React.JSX.Element {
       setSessions(snapshot.sessions)
       setAgentStates(snapshot.agentStates)
       setUnseen(snapshot.unseenSessions)
+      setKeepUps(snapshot.keepUps)
       setProfile(snapshot.profile)
       setSourceLabel(snapshot.sourceLabel)
       setGhAvailable(snapshot.ghAvailable)
@@ -224,6 +228,22 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => window.maestro.onSessions(setSessions), [])
   useEffect(() => window.maestro.agent.onUnseen(setUnseen), [])
+  /** The agents already chimed for, so each calls the user over once. */
+  const asked = useRef(new Set<string>())
+  useEffect(
+    () =>
+      window.maestro.keepUp.onStatus(({ sessionId, status }) => {
+        if (status?.phase === 'asking' && status.run && !asked.current.has(status.run)) {
+          asked.current.add(status.run)
+          if (chimeOn.current) playChime()
+        }
+        setKeepUps((prev) => {
+          const { [sessionId]: _gone, ...rest } = prev
+          return status ? { ...rest, [sessionId]: status } : rest
+        })
+      }),
+    []
+  )
   // Main owns the answer to what `system` means, and pushes it again whenever the OS changes it.
   useEffect(() => window.maestro.onTheme(setTheme), [])
 
@@ -355,6 +375,15 @@ export default function App(): React.JSX.Element {
     void window.maestro.sessions.setActive(id)
   }, [])
 
+  const openUpdate = useCallback(
+    (id: string) => {
+      selectSession(id)
+      // After the view is up: one opened just now has no dock to hear this yet.
+      requestAnimationFrame(() => showUpdate(id))
+    },
+    [selectSession]
+  )
+
   // ── actions ───────────────────────────────────────────────────────────────
   /** Adds a folder already on disk; asks for its GitHub account when main could not settle one. */
   const addRepo = useCallback(
@@ -457,11 +486,21 @@ export default function App(): React.JSX.Element {
       base: string,
       mode: StartMode,
       launch: LaunchSettings,
+      keepUpdated: boolean,
       splitFrom?: string
     ): Promise<string | null> => {
-      const result = await window.maestro.sessions.create(repoId, name, base, mode, launch, splitFrom)
+      const result = await window.maestro.sessions.create(
+        repoId,
+        name,
+        base,
+        mode,
+        launch,
+        keepUpdated,
+        splitFrom
+      )
       if (result.error) return result.error
       if (result.session) {
+        setPreferences((prev) => ({ ...prev, keepUpdated: keepUpdated || undefined }))
         selectSession(result.session.id)
         setOverlay(null)
         notice(
@@ -693,7 +732,9 @@ export default function App(): React.JSX.Element {
       const result = await window.maestro.git.pull(sessionId)
       const message = pullNotice(session.branch, result)
       notice(
-        result.conflicts.length ? `${message}. Resolve them, then run git rebase --continue.` : message,
+        result.conflicts.length
+          ? `${message}. Resolve them, then ${session.tookUpdates ? 'commit' : 'run git rebase --continue'}.`
+          : message,
         result.ok ? 2600 : 8000
       )
     },
@@ -783,11 +824,11 @@ export default function App(): React.JSX.Element {
     const rotated = at === -1 ? navOrder : [...navOrder.slice(at + 1), ...navOrder.slice(0, at)]
     const unseenSet = new Set(unseen)
     return (
-      rotated.find((s) => agentStates[s.id]?.state === 'attention')?.id ??
+      rotated.find((s) => agentStates[s.id]?.state === 'attention' || needsUser(keepUps[s.id]))?.id ??
       rotated.find((s) => unseenSet.has(s.id))?.id ??
       null
     )
-  }, [navOrder, activeId, agentStates, unseen])
+  }, [navOrder, activeId, agentStates, unseen, keepUps])
 
   useShortcuts((shortcut) => {
     if (shortcut.kind === 'palette') {
@@ -950,6 +991,17 @@ export default function App(): React.JSX.Element {
             }
           },
           {
+            id: 'keep-up',
+            icon: 'ph ph-arrows-clockwise',
+            label: activeSession.keepUpdated
+              ? `Stop keeping up to date with ${activeBase}`
+              : `Keep up to date with ${activeBase}`,
+            run: () => {
+              setOverlay(null)
+              void window.maestro.keepUp.set(activeSession.id, !activeSession.keepUpdated)
+            }
+          },
+          {
             id: 'pr',
             icon: 'ph ph-git-pull-request',
             label: 'Create pull request',
@@ -1094,6 +1146,8 @@ export default function App(): React.JSX.Element {
         sessions={sessions}
         agentStates={agentStates}
         syncs={rowSyncs}
+        keepUps={keepUps}
+        onShowUpdate={openUpdate}
         unseen={unseen}
         profile={profile}
         sourceLabel={sourceLabel}
@@ -1162,6 +1216,7 @@ export default function App(): React.JSX.Element {
             onNotice={notice}
             onPull={pullSession}
             onSplit={openSplit}
+            keepUp={keepUps[session.id]}
             heldTerminals={heldTerminals.current}
             restored={windowState.current[sessionStashKey(session.id)] as SessionWindowState | undefined}
             arranged={arrangements.current[session.id] as SessionArrangement | undefined}
@@ -1211,6 +1266,7 @@ export default function App(): React.JSX.Element {
           repoPickerLimit={preferences.repoPickerLimit ?? DEFAULT_REPO_PICKER_LIMIT}
           autoMode={preferences.permissionMode === 'auto'}
           onAutoMode={(on) => void updatePreferences({ permissionMode: on ? 'auto' : undefined })}
+          keepUpdated={preferences.keepUpdated === true}
           onClose={() => setOverlay(null)}
           onCreate={createSession}
           onImportInstead={() => setOverlay('import')}
@@ -1225,6 +1281,7 @@ export default function App(): React.JSX.Element {
           repoPickerLimit={preferences.repoPickerLimit ?? DEFAULT_REPO_PICKER_LIMIT}
           autoMode={preferences.permissionMode === 'auto'}
           onAutoMode={(on) => void updatePreferences({ permissionMode: on ? 'auto' : undefined })}
+          keepUpdated={preferences.keepUpdated === true}
           onClose={() => setOverlay(null)}
           onCreate={(...args) => createSession(...args, splitSession.id)}
           onImportInstead={() => setOverlay('import')}
@@ -1388,6 +1445,7 @@ export default function App(): React.JSX.Element {
           branch={activeSession.branch}
           base={activeBase}
           status={activeStatus}
+          tookUpdates={activeSession.tookUpdates === true}
           commitCount={activeStatus?.ahead ?? 0}
           onClose={() => setOverlay(null)}
           onMerge={runMerge}

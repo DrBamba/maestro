@@ -6,6 +6,8 @@ interface MergeDialogProps {
   branch: string
   base: string
   status: GitStatus | null
+  /** The base was already merged into this branch along the way. */
+  tookUpdates: boolean
   commitCount: number
   onClose: () => void
   onMerge: (mode: MergeMode, archiveAfter: boolean) => Promise<MergeResult>
@@ -17,14 +19,16 @@ export default function MergeDialog({
   branch,
   base,
   status,
+  tookUpdates,
   commitCount,
   onClose,
   onMerge,
   onOpenConflicts,
   onHandToClaude
 }: MergeDialogProps): React.JSX.Element {
-  // Rebase is the default: it keeps the session's work linear on top of the base branch.
-  const [mode, setMode] = useState<MergeMode>('rebase')
+  // Rebase is the default: it keeps the session's work linear on top of the base branch. Not once it
+  // has merged the base in, since a rebase drops those merges and meets their conflicts again.
+  const [mode, setMode] = useState<MergeMode>(tookUpdates ? 'merge' : 'rebase')
   const [archiveAfter, setArchiveAfter] = useState(true)
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<MergeResult | null>(null)
@@ -71,7 +75,9 @@ export default function MergeDialog({
 
       {conflicts.length === 0 ? (
         <div className="modal__note">
-          Conflicts open in the embedded editor — or hand them to Claude to resolve.
+          {tookUpdates && mode === 'rebase'
+            ? 'Rebasing can bring back conflicts already resolved in earlier updates.'
+            : 'Conflicts open in the embedded editor — or hand them to Claude to resolve.'}
         </div>
       ) : (
         <>

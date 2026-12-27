@@ -36,6 +36,7 @@ import { newestConversation, snapshotConversation } from './claudeHistory'
 import { titleWatcher } from './autoTitle'
 import { isBackground, setupCommand, setupScriptIn } from './setupScript'
 import { syncSharedFolderNote } from './sharedFolder'
+import { holdKeepUp, isUpdateWorktree, releaseKeepUp } from './keepUp'
 
 /**
  * PLAN.md open question 5 — worktree location convention. Worktrees live outside the repo, at
@@ -208,7 +209,7 @@ export async function importableWorktrees(): Promise<ImportableWorktree[]> {
 
   for (const repo of store.repos) {
     for (const entry of await git.listWorktrees(repo.path)) {
-      if (tracked.has(entry.path)) continue
+      if (tracked.has(entry.path) || isUpdateWorktree(entry.path)) continue
       out.push({
         path: entry.path,
         branch: entry.branch,
@@ -1278,6 +1279,18 @@ export async function disposeSession(
   sessionId: string,
   options: DisposeOptions
 ): Promise<ArchiveResult> {
+  try {
+    return await dispose(sessionId, options)
+  } finally {
+    // Still here if it was refused, and then it keeps up again.
+    releaseKeepUp(sessionId)
+  }
+}
+
+async function dispose(
+  sessionId: string,
+  options: DisposeOptions
+): Promise<ArchiveResult> {
   const session = store.session(sessionId)
   if (!session) return { ok: false, error: 'Session not found.', commands: [] }
   const repo = store.repo(session.repoId)
@@ -1310,6 +1323,7 @@ export async function disposeSession(
     plan.canDeleteBranch &&
     (!plan.branchIsForeign || options.allowForeign)
 
+  await holdKeepUp(sessionId)
   ptys.killSession(sessionId)
   agentStates.forget(sessionId)
   titleWatcher.cancel(sessionId)
@@ -1519,7 +1533,7 @@ async function repoFolderPlan(repo: Repo): Promise<RepoFolderPlan> {
     let stray: { path: string } | undefined
     for (const w of await git.listWorktrees(repo.path)) {
       // A directory already gone is only stale metadata, and goes with the clone.
-      if (!w.isMain && !tracked.has(w.path) && (await pathExists(w.path))) {
+      if (!w.isMain && !isUpdateWorktree(w.path) && !tracked.has(w.path) && (await pathExists(w.path))) {
         stray = w
         break
       }
@@ -1586,7 +1600,10 @@ export async function removeRepo(repoId: string, options: RemoveRepoOptions): Pr
     }
   }
 
+  const held: string[] = []
   for (const session of store.sessions.filter((s) => s.repoId === repoId)) {
+    held.push(session.id)
+    await holdKeepUp(session.id)
     ptys.killSession(session.id)
     agentStates.forget(session.id)
     titleWatcher.cancel(session.id)
@@ -1597,6 +1614,7 @@ export async function removeRepo(repoId: string, options: RemoveRepoOptions): Pr
       commands.push(`rm -rf ${repo.path}`)
       await rm(repo.path, { recursive: true, force: true })
     } catch (err) {
+      for (const id of held) releaseKeepUp(id)
       return { ok: false, error: `Could not delete ${repo.path}: ${String(err)}`, commands }
     }
     // Nothing is left to come back, so the record goes rather than hiding.
@@ -1604,6 +1622,8 @@ export async function removeRepo(repoId: string, options: RemoveRepoOptions): Pr
   } else {
     store.hideRepo(repoId)
   }
+  // Hidden or gone by now, which is what stops them from here on.
+  for (const id of held) releaseKeepUp(id)
   return { ok: true, commands }
 }
 

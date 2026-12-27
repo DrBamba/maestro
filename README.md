@@ -44,6 +44,10 @@ improvements, so that I and everyone else can enjoy it even more :)
   worktree, runs the repo's setup script, and starts `claude` in it.
 - **Split a session.** The fork button in the header starts another that carries on the same
   conversation, from the same base or the session's own branch, while its Claude keeps working.
+- **Sessions that keep up with their base.** Tick "Keep up to date" and new commits on origin are
+  merged into the session's branch as they arrive, once Claude's turn is over or no file has been
+  written for a minute. Conflicts go to a Claude in a separate checkout, which asks from under the
+  session's row when it needs a decision. Nothing is pushed.
 - **See every agent at a glance.** The sidebar shows which sessions are working, which are asking
   for you, and which have finished.
 - **Review in the editor.** Press `⌘⇧C` or the comment button, then click or drag over what you

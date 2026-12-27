@@ -16,13 +16,16 @@ interface NewSessionDialogProps {
   repoPickerLimit: number
   autoMode: boolean
   onAutoMode: (on: boolean) => void
+  /** What "Keep up to date" was last left at. */
+  keepUpdated: boolean
   onClose: () => void
   onCreate: (
     repoId: string,
     name: string,
     base: string,
     mode: StartMode,
-    launch: LaunchSettings
+    launch: LaunchSettings,
+    keepUpdated: boolean
   ) => Promise<string | null>
   onImportInstead: () => void
 }
@@ -45,6 +48,7 @@ export default function NewSessionDialog({
   repoPickerLimit,
   autoMode,
   onAutoMode,
+  keepUpdated: keptBefore,
   onClose,
   onCreate,
   onImportInstead
@@ -57,6 +61,7 @@ export default function NewSessionDialog({
   /** Splitting from the session's own branch rather than its base. */
   const [fromSession, setFromSession] = useState(false)
   const [continueOnBase, setContinueOnBase] = useState(false)
+  const [keepUpdated, setKeepUpdated] = useState(keptBefore)
   const [fetching, setFetching] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -218,7 +223,7 @@ export default function NewSessionDialog({
     if (!canSubmit) return
     setBusy(true)
     setError(null)
-    const err = await onCreate(repoId, name.trim(), base, mode, launch)
+    const err = await onCreate(repoId, name.trim(), base, mode, launch, keepUpdated)
     setBusy(false)
     if (err) setError(err)
   }
@@ -403,6 +408,23 @@ export default function NewSessionDialog({
           </span>
         </button>
       )}
+
+      <button
+        className="checkbox"
+        aria-label="Keep up to date"
+        onClick={() => setKeepUpdated((v) => !v)}
+      >
+        <span className={`checkbox__box${keepUpdated ? ' is-on' : ''}`}>
+          {keepUpdated && <i className="ph ph-check" />}
+        </span>
+        <span className="checkbox__label">
+          Keep up to date with{' '}
+          <span style={{ fontFamily: 'var(--font-mono)' }}>
+            {mode === 'continue' ? repo?.defaultBranch : localName || repo?.defaultBranch}
+          </span>{' '}
+          while you work
+        </span>
+      </button>
 
       <LaunchSettingsFields
         value={launch}

@@ -4,6 +4,7 @@ import type {
   AgentState,
   AgentStatus,
   BranchSync,
+  KeepUpStatus,
   Repo,
   Session,
   TestProgress,
@@ -13,6 +14,7 @@ import { isLocal } from '@shared/types'
 import { relativeTime } from '../lib/format'
 import { mac } from '../lib/shortcuts'
 import { SyncMark, isLanded } from './Landing'
+import { KeepUpLine, KeepUpMark, needsUser } from './KeepUp'
 
 /*
  * Phrased as what the session wants from the reader, not as what happened to it. "Done" was the
@@ -195,6 +197,9 @@ interface GroupBodyProps {
   groupByFolder?: boolean
   agentStates: Record<string, AgentStatus>
   syncs: Record<string, BranchSync>
+  keepUps: Record<string, KeepUpStatus>
+  /** Opens the session on the update that is waiting for an answer. */
+  onShowUpdate: (id: string) => void
   unseenSet: Set<string>
   activeId: string | null
   selectedSet: Set<string>
@@ -236,6 +241,8 @@ function GroupBody({
   groupByFolder = false,
   agentStates,
   syncs,
+  keepUps,
+  onShowUpdate,
   unseenSet,
   activeId,
   selectedSet,
@@ -255,7 +262,8 @@ function GroupBody({
     const state = status?.state ?? 'idle'
     const dormant = isDormant(session, state, now)
     const sync = syncs[session.id]
-    return (
+    const keepUp = keepUps[session.id]
+    const row = (
       // A div, not a button: the row holds its own action buttons, and a button
       // cannot legally contain buttons.
       <div
@@ -286,6 +294,7 @@ function GroupBody({
           {session.name}
         </span>
         <SyncMark sync={sync} />
+        {keepUp && <KeepUpMark status={keepUp} />}
         <span className="session-row__time">{relativeTime(session.lastActivity, now)}</span>
         {/* Hidden until hover or focus. */}
         <span className="session-row__actions">
@@ -323,6 +332,13 @@ function GroupBody({
             <i className="ph ph-trash" />
           </button>
         </span>
+      </div>
+    )
+    if (!keepUp || !needsUser(keepUp)) return row
+    return (
+      <div className="session-with-update" key={session.id}>
+        {row}
+        <KeepUpLine status={keepUp} name={session.name} onOpen={() => onShowUpdate(session.id)} />
       </div>
     )
   }
@@ -445,6 +461,8 @@ interface SidebarProps {
   sessions: Session[]
   agentStates: Record<string, AgentStatus>
   syncs: Record<string, BranchSync>
+  keepUps: Record<string, KeepUpStatus>
+  onShowUpdate: (id: string) => void
   unseen: string[]
   /** Marks a non-stable instance, so two open windows are tellable apart. */
   profile: 'stable' | 'dev' | 'custom'
@@ -610,6 +628,8 @@ export default function Sidebar({
   sessions,
   agentStates,
   syncs,
+  keepUps,
+  onShowUpdate,
   unseen,
   profile,
   sourceLabel,
@@ -645,6 +665,8 @@ export default function Sidebar({
   const rowProps = {
     agentStates,
     syncs,
+    keepUps,
+    onShowUpdate,
     unseenSet,
     activeId,
     selectedSet: new Set(selected),

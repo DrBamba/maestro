@@ -1093,6 +1093,226 @@ select {
   color: var(--color-neutral-600);
 }
 
+/* ── keeping up with the base ── */
+
+.keep-up {
+  position: relative;
+  -webkit-app-region: no-drag;
+}
+
+.keep-up__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  font: 400 12.5px var(--font-body);
+  color: var(--color-neutral-500);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.keep-up__chip:hover,
+.keep-up__chip[aria-expanded='true'] {
+  background: var(--hover-strong);
+}
+
+.keep-up__chip i {
+  font-size: 13px;
+}
+
+.keep-up__chip.is-waiting,
+.keep-up__chip.is-resolving,
+.keep-up-mark.is-waiting,
+.keep-up-mark.is-resolving {
+  color: var(--color-accent-400);
+}
+
+/* Amber, which no session's own state uses: this is the update asking, not the session. */
+.keep-up__chip.is-asking,
+.keep-up__chip.is-stopped,
+.keep-up__chip.is-failed,
+.keep-up-mark.is-asking,
+.keep-up-mark.is-stopped,
+.keep-up-mark.is-failed {
+  color: var(--status-pending);
+}
+
+.keep-up__away {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+}
+
+.keep-up__menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 10;
+  width: 300px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-md);
+  background: var(--shell-overlay);
+  box-shadow: var(--shadow-toast);
+}
+
+.keep-up__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: 500 13px var(--font-heading);
+  color: var(--color-text);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.keep-up__track {
+  position: relative;
+  flex-shrink: 0;
+  width: 30px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--color-neutral-800);
+}
+
+.keep-up__track::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--color-neutral-300);
+}
+
+.keep-up__track.is-on {
+  background: var(--color-accent-600);
+}
+
+.keep-up__track.is-on::after {
+  left: 15px;
+  background: var(--shell-embed);
+}
+
+.keep-up__detail {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--color-neutral-500);
+}
+
+.keep-up-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  font: 500 11.5px var(--font-body);
+  color: var(--color-neutral-700);
+}
+
+.keep-up-mark i {
+  font-size: 13px;
+}
+
+/* The row's own actions take this space on hover, as they do the branch mark's. */
+.session-row:hover .keep-up-mark,
+.session-row:focus-within .keep-up-mark {
+  display: none;
+}
+
+.keep-up-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 0 10px 8px 15px;
+  border: 0;
+  background: none;
+  font: 500 12.5px var(--font-body);
+  color: var(--status-pending);
+  text-align: left;
+  cursor: pointer;
+}
+
+.keep-up-line:hover {
+  text-decoration: underline;
+}
+
+/* Runs from under the session's dot to the words, so the line reads as part of that session. */
+.keep-up-line__elbow {
+  width: 12px;
+  height: 14px;
+  margin-top: -10px;
+  border-left: 1px solid var(--color-neutral-700);
+  border-bottom: 1px solid var(--color-neutral-700);
+  border-bottom-left-radius: 5px;
+}
+
+.update-dock {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  height: 42%;
+  min-height: 220px;
+  margin: 0 24px 16px 28px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--shell-embed);
+}
+
+.update-dock.is-asking {
+  border-color: color-mix(in srgb, var(--status-pending) 55%, transparent);
+}
+
+.update-dock__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 14px;
+  background: var(--shell-panel);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.update-dock__title {
+  flex-shrink: 0;
+  font: 500 13px var(--font-heading);
+}
+
+.update-dock.is-asking .update-dock__title,
+.update-dock.is-asking .update-dock__head > i {
+  color: var(--status-pending);
+}
+
+.update-dock__files {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--color-neutral-500);
+}
+
+.update-dock__term {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
 .session__body {
   flex: 1;
   display: flex;

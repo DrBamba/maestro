@@ -103,6 +103,17 @@ export interface Session {
   landed?: Landed
   /** The same for what it took from {@link base}, so the default branch can be its base again. */
   baseLanded?: Landed
+  /** Merge the base's new commits into this branch as they arrive — see `keepUp.ts`. */
+  keepUpdated?: boolean
+  /**
+   * Maestro has merged the base into this branch at least once. A rebase would replay those merges'
+   * conflicts, so Merge starts on a merge commit instead.
+   */
+  tookUpdates?: boolean
+  /** The base commit the user skipped. Offered again only once the base moves past it. */
+  skippedUpdate?: string
+  /** A merge an agent finished that has not gone in yet, so its answers outlive a restart. */
+  resolvedUpdate?: string
   /** The session's working directory. A worktree, or the folder itself when local. */
   worktreePath: string
   createdAt: number
@@ -449,6 +460,45 @@ export interface GitStatus {
   landing: Landing | null
 }
 
+/**
+ * Where a session that keeps up with its base stands.
+ *
+ * - `current` — nothing on the base that the branch lacks.
+ * - `waiting` — new commits are ready, held by `on`: files still being written (`pause`),
+ *   uncommitted changes to the same files (`overlap`), or git being mid-operation (`git`).
+ * - `resolving` — they conflict, and an agent is merging them in a checkout of its own.
+ * - `asking` — that agent needs the user.
+ * - `stopped` — it exited without finishing.
+ * - `failed` — git could not do it, for the reason in `error`.
+ * - `skipped` — the user passed on these commits; the next ones start over.
+ */
+export type KeepUpPhase =
+  | 'current'
+  | 'waiting'
+  | 'resolving'
+  | 'asking'
+  | 'stopped'
+  | 'failed'
+  | 'skipped'
+
+export interface KeepUpStatus {
+  phase: KeepUpPhase
+  /** The branch it follows, by its local name. */
+  base: string
+  /** Commits on the base the session does not have yet. */
+  commits: number
+  on?: 'pause' | 'overlap' | 'git'
+  error?: string
+  /** Files in conflict, while an agent has them. */
+  conflicts?: string[]
+  /** Changes with each agent, so its terminal is never mistaken for the last one's. */
+  run?: string
+  /** The last update that went in. */
+  last?: { at: number; commits: number }
+  /** The last fetch failed, so what this says may be out of date. */
+  unreachable?: boolean
+}
+
 /** One of Claude Code's stored conversations for a worktree. */
 export interface Conversation {
   /** Claude Code session id — what `claude --resume <id>` takes. */
@@ -532,6 +582,8 @@ export interface Preferences {
    * repos it runs off the side of the dialog.
    */
   repoPickerLimit?: number
+  /** What the New session dialog's "Keep up to date" box was last left at. */
+  keepUpdated?: boolean
 }
 
 /** A review comment on something that is not code. `target` says what, in words for Claude. */
