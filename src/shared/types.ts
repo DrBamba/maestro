@@ -161,6 +161,8 @@ export interface Session {
    * same worktree never renames the session out from under the user.
    */
   awaitingTitle?: boolean
+  /** The conversation copied in from the session this one was split from. Its Claude starts as a fork of it. */
+  splitConversation?: string
   /**
    * When Claude was killed here while it was still working — app quit, crash, forced close.
    * Persisted so the next launch can say so, instead of silently resuming a transcript that
@@ -549,7 +551,13 @@ export type ClaudeLaunch =
       prompt?: string
     }
   | { mode: 'continue' }
-  | { mode: 'resume'; conversationId: string; fork: boolean }
+  | {
+      mode: 'resume'
+      conversationId: string
+      fork: boolean
+      /** As for `new`: filled in by main, when a split session first starts. */
+      prompt?: string
+    }
 
 export type PtyKind = 'claude' | 'shell' | 'script'
 
@@ -594,6 +602,8 @@ export interface BaseOption {
    * branched from.
    */
   checkedOutAt: string | null
+  /** This is the branch of the session being split, when one was named. */
+  own?: boolean
 }
 
 export type MergeMode = 'rebase' | 'merge'

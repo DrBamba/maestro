@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { join, basename, resolve as resolvePath } from 'node:path'
-import { rm, access, cp, readdir, mkdir, stat, realpath } from 'node:fs/promises'
+import { rm, access, cp, readdir, mkdir, stat, realpath, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { app } from 'electron'
 import type {
@@ -32,7 +32,7 @@ import { resolveBinary } from './shellEnv'
 import { cloneAs, cloneName, setRepoAccount } from './githubAccount'
 import { profile } from './profile'
 import { randomHandle } from './handles'
-import { newestConversation } from './claudeHistory'
+import { newestConversation, snapshotConversation } from './claudeHistory'
 import { titleWatcher } from './autoTitle'
 import { isBackground, setupCommand, setupScriptIn } from './setupScript'
 import { syncSharedFolderNote } from './sharedFolder'
@@ -537,13 +537,17 @@ export interface CreateResult {
  *
  * With `mode: 'continue'` the branch is checked out as it is instead — see
  * {@link continueOnBranch}.
+ *
+ * With `splitFrom` the new session also carries that session's conversation as it stands, and its
+ * Claude picks up from there. The base is a separate choice: the conversation comes either way.
  */
 export async function createSession(
   repoId: string,
   name: string,
   base?: string,
   mode: StartMode = 'branch',
-  launch: LaunchSettings = {}
+  launch: LaunchSettings = {},
+  splitFrom?: string
 ): Promise<CreateResult> {
   const repo = store.repo(repoId)
   if (!repo) return { error: 'Repo not found.' }
@@ -579,6 +583,11 @@ export async function createSession(
     handle = randomHandle()
     worktreePath = join(worktreeRoot(), repo.name, handle)
   }
+  // Read before anything is cut, so what is carried is the conversation as it was when asked.
+  const source = splitFrom ? store.session(splitFrom) : undefined
+  if (source) await syncRelocatedHistory(source)
+  const carried = source ? await snapshotConversation(source.worktreePath) : null
+
   // createWorktree suffixes the branch if it is somehow still taken, and returns what it used.
   const candidateBranch = `feature/${handle}`
 
@@ -591,6 +600,11 @@ export async function createSession(
   }
 
   await installHooks(worktreePath)
+  if (carried) {
+    const dir = claudeHistoryDirs(worktreePath).pop()!
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, `${carried.id}.jsonl`), carried.text, { mode: 0o600 })
+  }
 
   const session: Session = {
     id: randomUUID(),
@@ -613,11 +627,28 @@ export async function createSession(
     initialPrompt: trimmed || undefined,
     // …and the same text, summarised by Claude, is what this session ends up called.
     awaitingTitle: true,
+    splitConversation: carried?.id,
     model: launch.model,
     effort: launch.effort
   }
   store.addSession(session)
   return { session }
+}
+
+/**
+ * Whether a split session's Claude has yet to say anything of its own: the only transcript here is
+ * the one carried over. That one is always forked, since its id may still be running in the session
+ * it came from. Once the fork has a transcript, it is the newest and `--continue` finds it.
+ */
+export async function awaitsFork(session: Session): Promise<boolean> {
+  if (!session.splitConversation) return false
+  const names = new Set<string>()
+  for (const dir of claudeHistoryDirs(session.worktreePath)) {
+    for (const name of await readdir(dir).catch(() => [])) {
+      if (name.endsWith('.jsonl')) names.add(name)
+    }
+  }
+  return names.size === 1 && names.has(`${session.splitConversation}.jsonl`)
 }
 
 /**
@@ -870,7 +901,8 @@ export async function applyGeneratedTitle(sessionId: string): Promise<TitleAttem
   if (!session?.awaitingTitle) return 'done'
 
   const conversation = await newestConversation(session.worktreePath)
-  if (!conversation) return 'idle'
+  // A split starts with the conversation it carried over, which is not its own to be named by.
+  if (!conversation || conversation.id === session.splitConversation) return 'idle'
   const title = conversation.title
   if (!title) return 'waiting'
 
@@ -961,7 +993,7 @@ export function launchClaude(
    * turn — the same REPL, already working. It is passed as an argv entry rather than typed into the
    * PTY, so nothing depends on Claude's startup timing and no quoting can mangle it.
    */
-  const prompt = launch.mode === 'new' ? launch.prompt?.trim() : undefined
+  const prompt = launch.mode === 'continue' ? undefined : launch.prompt?.trim()
   if (prompt) args.push(prompt)
 
   /*

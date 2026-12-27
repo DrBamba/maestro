@@ -187,9 +187,11 @@ const api = {
       name: string,
       base?: string,
       mode?: StartMode,
-      launch?: LaunchSettings
+      launch?: LaunchSettings,
+      /** A session whose conversation the new one carries on from. */
+      splitFrom?: string
     ): Promise<{ session?: Session; error?: string }> =>
-      ipcRenderer.invoke('session:create', repoId, name, base, mode, launch),
+      ipcRenderer.invoke('session:create', repoId, name, base, mode, launch, splitFrom),
     /**
      * Opens a plain folder — no repo, no worktree, no branch. Maestro creates the directory under
      * its own root unless `path` names one that already exists; `text` is the opening message for
@@ -202,8 +204,8 @@ const api = {
     ): Promise<{ session?: Session; error?: string }> =>
       ipcRenderer.invoke('session:createLocal', text, path, launch),
     pickFolder: (): Promise<string | null> => ipcRenderer.invoke('session:pickFolder'),
-    baseOptions: (repoId: string): Promise<BaseOption[]> =>
-      ipcRenderer.invoke('session:baseOptions', repoId),
+    baseOptions: (repoId: string, splitFrom?: string): Promise<BaseOption[]> =>
+      ipcRenderer.invoke('session:baseOptions', repoId, splitFrom),
     importable: (): Promise<ImportableWorktree[]> => ipcRenderer.invoke('session:importable'),
     import: (path: string): Promise<{ session?: Session; error?: string }> =>
       ipcRenderer.invoke('session:import', path),

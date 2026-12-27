@@ -69,6 +69,7 @@ import {
   createSession,
   createLocalSession,
   hasClaudeHistory,
+  awaitsFork,
   importableWorktrees,
   importWorktree,
   claudeSlot,
@@ -489,12 +490,13 @@ export function registerIpc(): void {
       name: string,
       base?: string,
       mode?: StartMode,
-      launch?: LaunchSettings
+      launch?: LaunchSettings,
+      splitFrom?: string
     ) => {
       // A repo added before accounts were guessed gets its guess here, ahead of the agent's GH_TOKEN.
       const repo = store.repo(repoId)
       if (repo) await adoptGuessedAccount(repo.path)
-      const result = await createSession(repoId, name, base, mode, launch)
+      const result = await createSession(repoId, name, base, mode, launch, splitFrom)
       if (result.session) pushSessions()
       return result
     }
@@ -536,7 +538,7 @@ export function registerIpc(): void {
    * entries would mean subtly different things and the local one is what a session works on either
    * way, so offering both is a choice between a branch and its own shadow.
    */
-  ipcMain.handle('session:baseOptions', async (_e, repoId: string): Promise<BaseOption[]> => {
+  ipcMain.handle('session:baseOptions', async (_e, repoId: string, splitFrom?: string): Promise<BaseOption[]> => {
     const repo = store.repo(repoId)
     if (!repo) return []
 
@@ -574,6 +576,16 @@ export function registerIpc(): void {
       // Nothing can hold a remote-tracking ref, and the local branch it would become does not
       // exist yet — so continuing on it is always available.
       options.push({ ref, kind: 'remote', label: ref, checkedOutAt: null })
+    }
+
+    // What the worktree has checked out, since an agent may have switched or renamed its branch.
+    const source = splitFrom ? store.session(splitFrom) : undefined
+    if (source) {
+      const head = await git.currentBranch(source.worktreePath).catch(() => '')
+      const own =
+        options.find((o) => o.kind !== 'remote' && o.ref === head) ??
+        options.find((o) => o.kind !== 'remote' && o.ref === source.branch)
+      if (own) own.own = true
     }
     return options
   })
@@ -881,6 +893,9 @@ export function registerIpc(): void {
       if (effective.mode === 'continue' && !(await hasClaudeHistory(session.worktreePath))) {
         effective = { mode: 'new' }
       }
+      if (effective.mode === 'continue' && session.splitConversation && (await awaitsFork(session))) {
+        effective = { mode: 'resume', conversationId: session.splitConversation, fork: true }
+      }
 
       /*
        * A brand new session carries the answer from the New session dialog, which becomes Claude's
@@ -888,10 +903,13 @@ export function registerIpc(): void {
        * a later relaunch, or a second conversation in the same worktree, starts from an empty
        * prompt instead of re-asking for work that is already done.
        */
-      if (effective.mode === 'new') {
+      if (
+        effective.mode === 'new' ||
+        (effective.mode === 'resume' && effective.conversationId === session.splitConversation)
+      ) {
         const prompt = session.initialPrompt?.trim()
         if (prompt) {
-          effective = { mode: 'new', prompt }
+          effective = { ...effective, prompt }
           store.updateSession(sessionId, { initialPrompt: undefined })
         }
       }

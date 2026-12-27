@@ -42,6 +42,8 @@ improvements, so that I and everyone else can enjoy it even more :)
 
 - **One worktree per session.** Cut a session from any repo; Maestro makes the branch and the
   worktree, runs the repo's setup script, and starts `claude` in it.
+- **Split a session.** The fork button in the header starts another that carries on the same
+  conversation, from the same base or the session's own branch, while its Claude keeps working.
 - **See every agent at a glance.** The sidebar shows which sessions are working, which are asking
   for you, and which have finished.
 - **Review in the editor.** Press `⌘⇧C` or the comment button, then click or drag over what you

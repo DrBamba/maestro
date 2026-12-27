@@ -7,6 +7,11 @@ import Modal from './Modal'
 interface NewSessionDialogProps {
   repos: Repo[]
   initialRepoId: string | null
+  /**
+   * Splitting this session: its repo is settled, and the only bases are the one it has (chosen to
+   * begin with) and its own branch.
+   */
+  split?: { id: string; name: string; branch: string; base: string }
   /** Past this many repos the picker is a dropdown instead of a row of buttons. */
   repoPickerLimit: number
   autoMode: boolean
@@ -25,9 +30,18 @@ interface NewSessionDialogProps {
 /** How tall the opening-message field is allowed to grow before it starts scrolling instead. */
 const PROMPT_MAX_HEIGHT = 220
 
+/** A base by its local name, or its origin copy when that is the only one left. */
+function findBase(options: BaseOption[], name: string): BaseOption | undefined {
+  return (
+    options.find((o) => o.ref === name) ??
+    options.find((o) => o.kind === 'remote' && o.ref === `origin/${name}`)
+  )
+}
+
 export default function NewSessionDialog({
   repos,
   initialRepoId,
+  split,
   repoPickerLimit,
   autoMode,
   onAutoMode,
@@ -39,7 +53,9 @@ export default function NewSessionDialog({
   const [name, setName] = useState('')
   const [launch, setLaunch] = useState<LaunchSettings>({})
   const [bases, setBases] = useState<BaseOption[]>([])
-  const [base, setBase] = useState('')
+  const [pickedBase, setBase] = useState('')
+  /** Splitting from the session's own branch rather than its base. */
+  const [fromSession, setFromSession] = useState(false)
   const [continueOnBase, setContinueOnBase] = useState(false)
   const [fetching, setFetching] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -84,7 +100,7 @@ export default function NewSessionDialog({
     let stale = false
 
     const load = async (): Promise<void> => {
-      const options = await window.maestro.sessions.baseOptions(repoId)
+      const options = await window.maestro.sessions.baseOptions(repoId, split?.id)
       if (stale) return
       setBases(options)
       setBase((current) =>
@@ -104,7 +120,19 @@ export default function NewSessionDialog({
     return () => {
       stale = true
     }
-  }, [repoId])
+    // A split's branches can be renamed while this is open, when Claude titles their sessions.
+  }, [repoId, split?.id, split?.branch, split?.base])
+
+  const ownBase = bases.find((b) => b.own)
+  const originalBase = split && (findBase(bases, split.base) ?? bases[0])
+  // The two are one choice when the session works on its base directly.
+  const splitBases = split
+    ? [originalBase, ownBase].filter(
+        (b, i, all): b is BaseOption => b !== undefined && all.indexOf(b) === i
+      )
+    : []
+  // Which of a split's two is kept, not its ref, so the choice outlives a rename.
+  const base = !split ? pickedBase : fromSession ? (ownBase?.ref ?? split.branch) : (originalBase?.ref ?? split.base)
 
   /*
    * Whether the worktree this would cut comes with a setup script — asked of the base ref, not of
@@ -141,7 +169,7 @@ export default function NewSessionDialog({
     setPullError(null)
     const result = await window.maestro.repos.pull(repoId, selected.ref)
     if (!result.ok) setPullError(result.message)
-    setBases(await window.maestro.sessions.baseOptions(repoId))
+    setBases(await window.maestro.sessions.baseOptions(repoId, split?.id))
     setPulling(false)
   }
 
@@ -196,15 +224,15 @@ export default function NewSessionDialog({
   }
 
   return (
-    <Modal onClose={onClose} width={480} label="New session">
-      <div className="modal__title">New session</div>
+    <Modal onClose={onClose} width={480} label={split ? 'Split session' : 'New session'}>
+      <div className="modal__title">{split ? `Split “${split.name}”` : 'New session'}</div>
 
       {/*
        * A row of buttons reads at a glance while it is short, but it does not wrap, so past the
        * limit it would run off the side of the dialog. A dropdown rather than "first few + More":
        * which repos would earn the visible slots is arbitrary, and the select matches "Start from".
        */}
-      {repos.length > repoPickerLimit ? (
+      {split ? null : repos.length > repoPickerLimit ? (
         <div className="field">
           <label htmlFor="session-repo">Repo</label>
           <select
@@ -268,53 +296,81 @@ export default function NewSessionDialog({
         {/* The hint describes the door you are standing at: the shortcut once there is text to
             write, and otherwise what pressing Create with none of it does. */}
         <span className="field__hint">
-          {name.trim() ? 'Shift+Enter for a new line' : 'Empty opens Claude waiting for your first message'}
+          {name.trim()
+            ? 'Shift+Enter for a new line'
+            : split
+              ? 'Empty opens Claude waiting for your next message'
+              : 'Empty opens Claude waiting for your first message'}
         </span>
       </div>
 
       <div className="field">
-        <label htmlFor="session-base">Start from</label>
-        <select
-          id="session-base"
-          className="input"
-          value={base}
-          onChange={(e) => setBase(e.target.value)}
-        >
-          {bases
-            .filter((b) => b.kind === 'default')
-            .map((b) => (
-              <option key={b.ref} value={b.ref}>
-                {b.label} (default branch)
-              </option>
+        <label htmlFor={split ? undefined : 'session-base'}>Start from</label>
+        {split ? (
+          <div className="seg seg--lg seg--fit" role="group" aria-label="Start from">
+            {splitBases.map((b) => (
+              <button
+                key={b.ref}
+                className={`seg__opt${b.ref === base ? ' is-on' : ''}`}
+                aria-pressed={b.ref === base}
+                data-tip={b.ref}
+                onClick={() => setFromSession(b !== originalBase)}
+              >
+                {b.own ? 'This session' : b.label}
+              </button>
             ))}
-          {sessionBases.length > 0 && (
-            <optgroup label="Sessions">
-              {sessionBases.map((b) => (
+            {bases.length > 0 && !ownBase && (
+              <button className="seg__opt" disabled>
+                This session
+              </button>
+            )}
+          </div>
+        ) : (
+          <select
+            id="session-base"
+            className="input"
+            value={base}
+            onChange={(e) => setBase(e.target.value)}
+          >
+            {bases
+              .filter((b) => b.kind === 'default')
+              .map((b) => (
                 <option key={b.ref} value={b.ref}>
-                  {b.label}
+                  {b.label} (default branch)
                 </option>
               ))}
-            </optgroup>
-          )}
-          {branchBases.length > 0 && (
-            <optgroup label="Branches">
-              {branchBases.map((b) => (
-                <option key={b.ref} value={b.ref}>
-                  {b.label}
-                </option>
-              ))}
-            </optgroup>
-          )}
-          {remoteBases.length > 0 && (
-            <optgroup label="Remote branches">
-              {remoteBases.map((b) => (
-                <option key={b.ref} value={b.ref}>
-                  {b.label}
-                </option>
-              ))}
-            </optgroup>
-          )}
-        </select>
+            {sessionBases.length > 0 && (
+              <optgroup label="Sessions">
+                {sessionBases.map((b) => (
+                  <option key={b.ref} value={b.ref}>
+                    {b.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {branchBases.length > 0 && (
+              <optgroup label="Branches">
+                {branchBases.map((b) => (
+                  <option key={b.ref} value={b.ref}>
+                    {b.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {remoteBases.length > 0 && (
+              <optgroup label="Remote branches">
+                {remoteBases.map((b) => (
+                  <option key={b.ref} value={b.ref}>
+                    {b.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+        )}
+        {split && bases.length > 0 && !ownBase && (
+          <span className="field__hint">{split.branch} no longer exists.</span>
+        )}
         {selected?.incoming ? (
           <span className="field__hint">
             {selected.ref} is {selected.incoming} commit{selected.incoming === 1 ? '' : 's'} behind
@@ -329,7 +385,7 @@ export default function NewSessionDialog({
         {pullError && <span className="field__hint field__hint--error">{pullError}</span>}
       </div>
 
-      {selected && (
+      {selected && !split && (
         <button
           className="checkbox"
           aria-label="Continue on this branch"
@@ -356,7 +412,13 @@ export default function NewSessionDialog({
       />
 
       <div className="modal__note">
-        {mode === 'continue' ? (
+        {split ? (
+          <>
+            Continues this conversation in a new worktree, on its own branch from{' '}
+            <span style={{ color: 'var(--color-neutral-400)' }}>{base || repo?.defaultBranch}</span>.
+            {fromSession && ' Only committed work carries over.'}
+          </>
+        ) : mode === 'continue' ? (
           <>
             {selected?.kind === 'remote' ? (
               <>
@@ -399,9 +461,11 @@ export default function NewSessionDialog({
 
       {error && <div className="modal__error">{error}</div>}
 
-      <button className="modal__link" onClick={onImportInstead}>
-        or import a worktree that already exists
-      </button>
+      {!split && (
+        <button className="modal__link" onClick={onImportInstead}>
+          or import a worktree that already exists
+        </button>
+      )}
 
       <div className="modal__actions">
         <button className="btn btn--ghost" onClick={onClose}>
