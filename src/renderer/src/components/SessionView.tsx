@@ -167,6 +167,8 @@ interface SessionViewProps {
   onNotice: (message: string) => void
   /** Brings in what others pushed to this session's branch. */
   onPull: (sessionId: string) => Promise<void>
+  /** Starts another session that carries on this one's conversation. */
+  onSplit: (sessionId: string) => void
   /** Tabs whose terminal is still running from before this window, as `<sessionId>:<tab key>`. */
   heldTerminals: ReadonlySet<string>
   /** What the previous window stashed about this session, if there was one. */
@@ -202,6 +204,7 @@ export default function SessionView({
   onPreferences,
   onNotice,
   onPull,
+  onSplit,
   heldTerminals,
   restored,
   arranged,
@@ -726,8 +729,10 @@ export default function SessionView({
     !claudeHeld && !askFirst && session.initialPrompt !== undefined && setupHolds
   )
 
+  // A split session is new but has the conversation it carried over; main starts that as a fork.
+  const firstLaunch = resume || session.splitConversation !== undefined ? 'continue' : 'new'
   const [launch, setLaunch] = useState<ClaudeLaunch | null>(
-    askFirst || heldForSetup.current ? null : { mode: resume ? 'continue' : 'new' }
+    askFirst || heldForSetup.current ? null : { mode: firstLaunch }
   )
   const [startToken, setStartToken] = useState(askFirst || heldForSetup.current ? 0 : 1)
   const [claudeExit, setClaudeExit] = useState<number | null>(null)
@@ -744,8 +749,8 @@ export default function SessionView({
   useEffect(() => {
     if (!heldForSetup.current || setupHolds) return
     heldForSetup.current = false
-    startClaude({ mode: resume ? 'continue' : 'new' })
-  }, [setupHolds, resume, startClaude])
+    startClaude({ mode: firstLaunch })
+  }, [setupHolds, firstLaunch, startClaude])
 
   /**
    * Claude declines to resume a conversation that is already running elsewhere — including as a
@@ -1031,6 +1036,17 @@ export default function SessionView({
             onClick={restoreLayout}
           >
             <i className="ph ph-layout" style={{ fontSize: 15 }} />
+          </button>
+        )}
+        {/* A local session has no branch to split from. */}
+        {repo && (
+          <button
+            className="icon-btn"
+            title="Split into another session"
+            aria-label="Split session"
+            onClick={() => onSplit(session.id)}
+          >
+            <i className="ph ph-git-fork" style={{ fontSize: 15 }} />
           </button>
         )}
         {/* A local session has no repo, so there is no repo-wide setup script to write. */}

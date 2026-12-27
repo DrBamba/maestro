@@ -170,7 +170,44 @@ export async function listConversations(worktreePath: string): Promise<Conversat
  * long as the user takes to write it, and a title is not late until there is something to title.
  * `parseAll` already drops a transcript with no exchange in it, so an empty list is that state.
  */
-export async function newestConversation(worktreePath: string): Promise<{ title: string } | null> {
+export async function newestConversation(
+  worktreePath: string
+): Promise<{ id: string; title: string } | null> {
   const [newest] = await parseAll(worktreePath)
-  return newest ? { title: newest.named } : null
+  return newest ? { id: newest.id, title: newest.named } : null
+}
+
+/**
+ * The newest conversation in this worktree as it stands, for a split to carry over. Its Claude may
+ * be writing to it, so a line only half there is dropped.
+ *
+ * So are its titles: a fork inherits them, and the split would be named after the session it left.
+ */
+export async function snapshotConversation(
+  worktreePath: string
+): Promise<{ id: string; text: string } | null> {
+  const newest = await newestConversation(worktreePath)
+  if (!newest) return null
+  for (const dir of claudeHistoryDirs(worktreePath)) {
+    let text: string
+    try {
+      text = await readFile(join(dir, `${newest.id}.jsonl`), 'utf8')
+    } catch {
+      // Try the next encoding variant.
+      continue
+    }
+    const lines = text.slice(0, text.lastIndexOf('\n') + 1).split('\n')
+    return { id: newest.id, text: lines.filter((line) => !isTitle(line)).join('\n') }
+  }
+  return null
+}
+
+function isTitle(line: string): boolean {
+  if (!line.includes('-title"')) return false
+  try {
+    const { type } = JSON.parse(line) as TranscriptEntry
+    return type === 'ai-title' || type === 'custom-title'
+  } catch {
+    return false
+  }
 }

@@ -50,6 +50,7 @@ import { pullNotice } from './lib/format'
 type Overlay =
   | 'palette'
   | 'new'
+  | 'split'
   | 'local'
   | 'import'
   | 'merge'
@@ -110,6 +111,7 @@ export default function App(): React.JSX.Element {
     guess: Extract<AccountGuess, { choose: string[] }>
   } | null>(null)
   const [newRepoId, setNewRepoId] = useState<string | null>(null)
+  const [splitTarget, setSplitTarget] = useState<string | null>(null)
   const [disposeAction, setDisposeAction] = useState<DisposeAction>('archive')
   /** Which session the dispose dialog is about — not always the active one. */
   const [disposeTarget, setDisposeTarget] = useState<string | null>(null)
@@ -310,6 +312,13 @@ export default function App(): React.JSX.Element {
   const activeStatus = activeId ? (statuses[activeId] ?? null) : null
   // Where Merge and PR go: the branch the session was cut from, or the default one.
   const activeBase = activeStatus?.base ?? activeRepo?.defaultBranch ?? 'main'
+  /*
+   * Looked up live rather than kept from the press: Claude titling the session renames its branch,
+   * and that can happen while the dialog is up. The base is the one the header shows, or the
+   * recorded one until git has answered.
+   */
+  const splitSession = sessions.find((s) => s.id === splitTarget)
+  const splitBase = splitSession && (statuses[splitSession.id]?.base ?? splitSession.base ?? '')
   // The active session's status is polled far more often, so its row follows that.
   const rowSyncs = useMemo(
     () =>
@@ -435,15 +444,22 @@ export default function App(): React.JSX.Element {
     [sessions, notice]
   )
 
+  /** Starts another session from one that is open. Its branch and conversation are only read, so its agent can be mid-turn. */
+  const openSplit = useCallback((sessionId: string) => {
+    setSplitTarget(sessionId)
+    setOverlay('split')
+  }, [])
+
   const createSession = useCallback(
     async (
       repoId: string,
       name: string,
       base: string,
       mode: StartMode,
-      launch: LaunchSettings
+      launch: LaunchSettings,
+      splitFrom?: string
     ): Promise<string | null> => {
-      const result = await window.maestro.sessions.create(repoId, name, base, mode, launch)
+      const result = await window.maestro.sessions.create(repoId, name, base, mode, launch, splitFrom)
       if (result.error) return result.error
       if (result.session) {
         selectSession(result.session.id)
@@ -912,6 +928,12 @@ export default function App(): React.JSX.Element {
       if (activeRepo) {
         list.push(
           {
+            id: 'split',
+            icon: 'ph ph-git-fork',
+            label: 'Split session…',
+            run: () => openSplit(activeSession.id)
+          },
+          {
             id: 'merge',
             icon: 'ph ph-arrows-merge',
             label: `Merge into ${activeBase}`,
@@ -1052,6 +1074,7 @@ export default function App(): React.JSX.Element {
     openDispose,
     openRemoveRepo,
     openRename,
+    openSplit,
     pullRepo,
     pullSession,
     restoreSession,
@@ -1138,6 +1161,7 @@ export default function App(): React.JSX.Element {
             onPreferences={(patch) => void updatePreferences(patch)}
             onNotice={notice}
             onPull={pullSession}
+            onSplit={openSplit}
             heldTerminals={heldTerminals.current}
             restored={windowState.current[sessionStashKey(session.id)] as SessionWindowState | undefined}
             arranged={arrangements.current[session.id] as SessionArrangement | undefined}
@@ -1189,6 +1213,20 @@ export default function App(): React.JSX.Element {
           onAutoMode={(on) => void updatePreferences({ permissionMode: on ? 'auto' : undefined })}
           onClose={() => setOverlay(null)}
           onCreate={createSession}
+          onImportInstead={() => setOverlay('import')}
+        />
+      )}
+
+      {overlay === 'split' && splitSession && (
+        <NewSessionDialog
+          repos={repos}
+          initialRepoId={splitSession.repoId}
+          split={{ id: splitSession.id, name: splitSession.name, branch: splitSession.branch, base: splitBase ?? '' }}
+          repoPickerLimit={preferences.repoPickerLimit ?? DEFAULT_REPO_PICKER_LIMIT}
+          autoMode={preferences.permissionMode === 'auto'}
+          onAutoMode={(on) => void updatePreferences({ permissionMode: on ? 'auto' : undefined })}
+          onClose={() => setOverlay(null)}
+          onCreate={(...args) => createSession(...args, splitSession.id)}
           onImportInstead={() => setOverlay('import')}
         />
       )}

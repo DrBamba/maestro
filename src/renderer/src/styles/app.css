@@ -887,6 +887,18 @@ select {
   padding: 7px 14px;
 }
 
+/* Holds names of any length: they shorten rather than push the dialog wider. */
+.seg--fit {
+  max-width: 100%;
+}
+
+.seg--fit .seg__opt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ══ tabs ═══════════════════════════════════════════════════════════ */
 
 .tabs {

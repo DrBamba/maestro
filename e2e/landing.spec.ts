@@ -1,9 +1,9 @@
 import type { Locator, Page } from '@playwright/test'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { test, expect } from './fixtures'
 
 const exec = promisify(execFile)
@@ -39,6 +39,29 @@ async function commit(cwd: string, file: string): Promise<void> {
   await writeFile(join(cwd, file), `${file}\n`, 'utf8')
   await exec('git', ['add', '-A'], { cwd })
   await exec('git', ['commit', '-qm', `Add ${file}`], { cwd })
+}
+
+/** Titles a session's conversation the way Claude Code does, with a line in its transcript. */
+async function titleConversation(profileDir: string, cwd: string, title: string): Promise<void> {
+  const projects = join(profileDir, 'claude', 'projects')
+  let transcript = ''
+  // Claude may still be starting.
+  await expect(async () => {
+    const dir = (await readdir(projects)).find((name) => name.endsWith(`-${basename(cwd)}`))!
+    const [file] = await readdir(join(projects, dir))
+    transcript = join(projects, dir, file)
+  }).toPass({ timeout: 20_000 })
+  await appendFile(
+    transcript,
+    `${JSON.stringify({ type: 'ai-title', aiTitle: title })}\n`
+  )
+}
+
+async function transcripts(profileDir: string, cwd: string): Promise<string[]> {
+  const projects = join(profileDir, 'claude', 'projects')
+  const dir = (await readdir(projects)).find((name) => name.endsWith(`-${basename(cwd)}`))!
+  const files = await readdir(join(projects, dir))
+  return Promise.all(files.map((file) => readFile(join(projects, dir, file), 'utf8')))
 }
 
 /** demo-api with a bare origin beside it, so there is a remote to push main to. */
@@ -185,6 +208,113 @@ test('a session cut from another counts only its own work, until the other lands
   await expect(base).toHaveCount(0, { timeout: 15_000 })
   await expect(mark).toHaveText('1')
   await expect(meta).toContainText('↑1 ↓1')
+})
+
+test('a session splits from its own base, or from itself, while its Claude keeps running', async ({
+  window,
+  profileDir,
+  agentLog
+}) => {
+  await createSession(window, 'export api')
+  const parent = await sessionNamed(window, 'export api')
+  await commit(parent.path, 'export.py')
+  await expect.poll(agentLog, { timeout: 20_000 }).toContain('ARGS: export api')
+
+  const split = window.locator('[aria-label="Split session"]').filter({ visible: true })
+  const dialog = window.locator('.modal')
+  const chosen = dialog.locator('.seg__opt.is-on')
+
+  await split.click()
+  await expect(dialog.locator('.modal__title')).toHaveText('Split “export api”')
+  await expect(dialog.locator('.seg__opt')).toHaveText(['main', 'This session'])
+  await expect(chosen).toHaveText('main')
+  await window.fill('#session-name', 'audit log')
+  await dialog.locator('.modal__actions .btn--primary').click()
+  await expect(row(window, 'audit log')).toHaveClass(/is-active/, { timeout: 30_000 })
+  const sibling = await sessionNamed(window, 'audit log')
+  expect(existsSync(join(sibling.path, 'export.py'))).toBe(false)
+  // Its conversation comes along as a fork, with what was typed as the next message in it.
+  await expect
+    .poll(agentLog, { timeout: 20_000 })
+    .toMatch(/^ARGS: --resume stub-\d+ --fork-session .*audit log$/m)
+
+  await row(window, 'export api').click()
+  await split.click()
+  await dialog.locator('.seg__opt', { hasText: 'This session' }).click()
+  // Claude titles a session while it works, which renames its branch under an open dialog.
+  await titleConversation(profileDir, parent.path, 'Export endpoint')
+  await expect(dialog.locator('.modal__title')).toHaveText('Split “Export endpoint”', {
+    timeout: 30_000
+  })
+  await expect(chosen).toHaveText('This session')
+  await window.fill('#session-name', 'export ui')
+  await dialog.locator('.modal__actions .btn--primary').click()
+  await expect(row(window, 'export ui')).toHaveClass(/is-active/, { timeout: 30_000 })
+  const child = await sessionNamed(window, 'export ui')
+  expect(existsSync(join(child.path, 'export.py'))).toBe(true)
+  await expect.poll(agentLog, { timeout: 20_000 }).toMatch(/--fork-session .*export ui$/m)
+  // The copy leaves the title behind, or the split would take the first session's name.
+  const copies = await transcripts(profileDir, child.path)
+  expect(copies.some((text) => text.includes('stub turn'))).toBe(true)
+  expect(copies.some((text) => text.includes('Export endpoint'))).toBe(false)
+
+  // A split of a split starts from the first session's branch unless told otherwise.
+  const meta = window.locator('.session__base').filter({ visible: true })
+  await expect(meta).toHaveText('feature/export-endpoint', { timeout: 15_000 })
+  await split.click()
+  await expect(dialog.locator('.seg__opt')).toHaveText(['Export endpoint', 'This session'])
+  await expect(chosen).toHaveText('Export endpoint')
+  await window.keyboard.press('Escape')
+
+  // The first session's Claude was started once and never again.
+  expect((await agentLog()).match(/^ARGS: .*export api/gm)).toHaveLength(1)
+})
+
+test('splitting offers the branch checked out in the session, or says it is gone', async ({
+  window,
+  profileDir
+}) => {
+  await createSession(window, 'export api')
+  const parent = await sessionNamed(window, 'export api')
+  const split = window.locator('[aria-label="Split session"]').filter({ visible: true })
+  const dialog = window.locator('.modal')
+  const own = dialog.locator('.seg__opt', { hasText: 'This session' })
+
+  // Switched by the agent, so Maestro's record of the branch is out of date.
+  await exec('git', ['checkout', '-qb', 'agent-pick'], { cwd: parent.path })
+  await commit(parent.path, 'export.py')
+  await split.click()
+  await own.click()
+  await expect(dialog.locator('.modal__note')).toContainText('agent-pick')
+  await window.fill('#session-name', 'export ui')
+  await dialog.locator('.modal__actions .btn--primary').click()
+  await expect(row(window, 'export ui')).toHaveClass(/is-active/, { timeout: 30_000 })
+  expect(existsSync(join((await sessionNamed(window, 'export ui')).path, 'export.py'))).toBe(true)
+
+  await row(window, 'export api').click()
+  await exec('git', ['checkout', '-q', '--detach'], { cwd: parent.path })
+  await exec('git', ['branch', '-D', parent.branch], { cwd: join(profileDir, 'demo-repos', 'demo-api') })
+  await split.click()
+  await expect(own).toBeDisabled()
+  await expect(dialog.locator('.field__hint', { hasText: 'no longer exists' })).toBeVisible()
+})
+
+test('a split continues its own conversation after a restart', async ({
+  window,
+  relaunch,
+  agentLog
+}) => {
+  await createSession(window, 'export api')
+  await expect.poll(agentLog, { timeout: 20_000 }).toContain('export api')
+  await window.locator('[aria-label="Split session"]').filter({ visible: true }).click()
+  await window.locator('.modal__actions .btn--primary').click()
+  await expect.poll(agentLog, { timeout: 20_000 }).toMatch(/--fork-session/)
+  const name = await window.locator('.session-row.is-active .session-row__name').innerText()
+
+  const again = await relaunch()
+  await row(again, name).click()
+  await expect.poll(agentLog, { timeout: 20_000 }).toMatch(/^ARGS: --continue/m)
+  expect((await agentLog()).match(/--fork-session/g)).toHaveLength(1)
 })
 
 test('merging a session cut from another lands it on that one, not main', async ({
