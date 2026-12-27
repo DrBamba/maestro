@@ -1379,6 +1379,142 @@ select {
   background-color: transparent;
 }
 
+/* ══ console comments ═══════════════════════════════════════════════ */
+
+/* Over the terminal, and out of the pointer's way except where something is drawn in it. */
+.console-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.console-layer > * {
+  pointer-events: auto;
+}
+
+.console-pick {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--color-accent-600);
+}
+
+.console-pick__hint {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--shell-overlay);
+  border: 1px solid var(--color-accent-600);
+  border-radius: var(--radius-md);
+  padding: 6px 12px;
+  font: 500 12px var(--font-heading);
+  color: var(--color-text);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.console-composer {
+  position: absolute;
+  left: 12px;
+  width: min(460px, calc(100% - 24px));
+  background: var(--shell-overlay);
+  border: 1px solid var(--color-accent-600);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-toast);
+  padding: 10px;
+}
+
+/* A bar in the terminal's own margin, beside the lines a comment is on. */
+.term .xterm-decoration.console-mark {
+  width: 2px !important;
+  margin-left: -7px;
+  background: var(--color-accent-500);
+  pointer-events: none;
+}
+
+.comment-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.comment-field__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.comments {
+  flex-shrink: 0;
+  border-top: 1px solid var(--hairline);
+  padding: 8px 28px 10px;
+}
+
+.comments__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.comments__title {
+  font: 500 12.5px var(--font-heading);
+  color: var(--color-text);
+  white-space: nowrap;
+}
+
+.comments__note {
+  font: 400 12px var(--font-body);
+  color: var(--color-neutral-500);
+  min-width: 0;
+}
+
+.comments__list {
+  max-height: 168px;
+  overflow-y: auto;
+  margin-top: 4px;
+}
+
+.comments__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.comments__open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+  color: var(--color-neutral-500);
+}
+
+.comments__quote,
+.comments__body {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.comments__quote {
+  max-width: 45%;
+  flex-shrink: 0;
+  font: 400 12px var(--font-mono);
+}
+
+.comments__body {
+  font: 400 12.5px var(--font-body);
+  color: var(--color-text);
+}
+
 /* ══ editor ═════════════════════════════════════════════════════════ */
 
 /* Squared off: the pane it sits in carries the corners now. */

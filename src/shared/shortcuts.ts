@@ -33,6 +33,8 @@ export type Shortcut =
   /** Previous or next tab in the focused pane, wrapping. */
   | { kind: 'tab-step'; delta: 1 | -1 }
   | { kind: 'pane-move'; toward: 'left' | 'right' | 'up' | 'down' }
+  /** Comment for Claude. In the editor pane main takes it itself; see `isCommentChord`. */
+  | { kind: 'comment' }
 
 const ARROWS: Record<string, 'left' | 'right' | 'up' | 'down'> = {
   ArrowLeft: 'left',
@@ -55,6 +57,7 @@ export function matchShortcut(chord: Chord, mac: boolean): Shortcut | null {
   if (!chord.shift && letter === 'k') return { kind: 'palette' }
   if (!chord.shift && letter === 'n') return { kind: 'new-session' }
   if (chord.shift && letter === 'a') return { kind: 'session-attention' }
+  if (chord.shift && chord.code === 'KeyC') return { kind: 'comment' }
 
   // Brackets are ⌘'s alone: Ctrl+[ is how a terminal receives Escape, so off macOS there is nothing
   // here worth taking it from. A keymap for those platforms has to choose its own pair.
@@ -105,6 +108,8 @@ export function chordHint(shortcut: Shortcut, mac: boolean): string {
       return `${cmd}N`
     case 'session-attention':
       return `${cmd}${shift}A`
+    case 'comment':
+      return `${cmd}${shift}C`
     case 'session-step':
       return `${cmd}${shift}${shortcut.delta === -1 ? '[' : ']'}`
     case 'session-at':

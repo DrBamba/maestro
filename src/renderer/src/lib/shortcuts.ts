@@ -46,7 +46,7 @@ document.addEventListener('keydown', (e) => {
     mac
   )
   if (!shortcut) return
-  if (inTextField() && (shortcut.kind === 'pane-move' || shortcut.kind === 'tab-step')) return
+  if (inTextField() && ['pane-move', 'tab-step', 'comment'].includes(shortcut.kind)) return
   // A chord in the table is ours whether or not anything acts on it — ⌘] with one tab open is still
   // not something the terminal underneath should see.
   e.preventDefault()

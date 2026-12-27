@@ -2,8 +2,9 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createRequire } from 'node:module'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ElectronApplication } from '@playwright/test'
+import type { ElectronApplication, Page } from '@playwright/test'
 import { test, expect } from './fixtures'
 import { pasteChunks } from '../src/shared/paste'
 
@@ -748,4 +749,173 @@ test('Enter sends and Shift+Enter or Alt+Enter break the line in the new-session
   await expect(field).toHaveValue('one\ntwo\nthree')
   await expect(window.locator('.modal')).toBeVisible()
   await window.keyboard.press('Escape')
+})
+
+/** Opens the console and has it print these lines from the top of a cleared screen. */
+async function printInConsole(window: Page, profileDir: string, lines: string[]): Promise<void> {
+  await window.click('.tab[data-tab-key="console-1"]')
+  await expect
+    .poll(() => window.evaluate(() => document.activeElement?.closest('[data-pane-key]')?.getAttribute('data-pane-key')))
+    .toBe('console-1')
+  const done = join(profileDir, 'printed')
+  await window.keyboard.type(`clear; printf '${lines.join('\\n')}\\n'; touch '${done}'`)
+  await window.keyboard.press('Enter')
+  await expect.poll(() => existsSync(done), { timeout: 15_000 }).toBe(true)
+  await pause(500)
+}
+
+/** The middle of a row of the console, `chars` cells in. */
+async function consoleCell(window: Page, row: number, chars: number): Promise<{ x: number; y: number }> {
+  const box = (await window.locator('[data-pane-key="console-1"] .xterm-screen').boundingBox())!
+  // Cell size from xterm's own cursor textarea, which it keeps one cell big.
+  const cell = await window.locator('[data-pane-key="console-1"] .xterm-helper-textarea').evaluate((el) => ({
+    w: parseFloat((el as HTMLElement).style.width),
+    h: parseFloat((el as HTMLElement).style.height)
+  }))
+  return { x: box.x + cell.w * (chars + 0.5), y: box.y + cell.h * (row + 0.5) }
+}
+
+test.describe('console comments', () => {
+  test.use({ stubs: { claude: RAW_CLAUDE } })
+
+  test('output is picked, commented on, edited and sent, and leaves once submitted', async ({
+    window,
+    profileDir
+  }) => {
+    const raw = (): Promise<string> => readFile(join(profileDir, 'agent-input.log.raw'), 'utf8').catch(() => '')
+    const prompt = async (): Promise<string> => promptFrom(await raw()).prompt
+    const chord = process.platform === 'darwin' ? 'Meta+Shift+C' : 'Control+Shift+C'
+    const field = window.locator('.console-composer textarea')
+    const hint = window.locator('.console-pick__hint')
+    const list = window.locator('.comments')
+
+    await window.click('[aria-label="New session in demo-api"]')
+    await window.fill('#session-name', 'console comments')
+    await window.click('.modal__actions .btn--primary')
+    await expect(window.locator('.session-row__name').first()).toHaveText('console comments', { timeout: 30_000 })
+    await printInConsole(window, profileDir, ['alpha one', 'beta two', 'gamma three'])
+
+    // Nothing selected: pick mode, which Esc ends, and a click takes the whole line.
+    await window.keyboard.press(chord)
+    await expect(hint).toBeVisible()
+    await window.keyboard.press('Escape')
+    await expect(hint).toHaveCount(0)
+    await window.click('[aria-label="Comment for Claude"]')
+    await expect(hint).toBeVisible()
+    const beta = await consoleCell(window, 1, 2)
+    await window.mouse.click(beta.x, beta.y)
+    await expect(field).toBeFocused()
+    await window.keyboard.type('Why two?')
+    await window.screenshot({ path: test.info().outputPath('composer.png') })
+    await window.keyboard.press('Enter')
+    await expect(list).toContainText('beta two')
+    await expect(window.locator('.console-mark')).toHaveCount(1)
+
+    // The keyboard is back in the console, and a drag in pick mode takes just what it covers.
+    await window.keyboard.press(chord)
+    const from = await consoleCell(window, 0, 6)
+    const to = await consoleCell(window, 1, 3)
+    await window.mouse.move(from.x, from.y)
+    await window.mouse.down()
+    await window.mouse.move(to.x, to.y, { steps: 5 })
+    await window.mouse.up()
+    await window.keyboard.type('Merge these.')
+    await window.keyboard.press('Enter')
+    await expect(list.locator('.comments__row')).toHaveCount(2)
+    await pause(600)
+    await window.screenshot({ path: test.info().outputPath('list.png') })
+
+    // Text already selected: straight to the box.
+    const gamma = await consoleCell(window, 2, 2)
+    await window.mouse.dblclick(gamma.x, gamma.y)
+    await window.keyboard.press(chord)
+    await expect(field).toBeFocused()
+    await window.keyboard.type('Drop this.')
+    await window.locator('.console-composer .btn:has-text("Send to Claude")').click()
+
+    const target = 'output of console "Console"'
+    const first = `Review comments:\n\n${target}\n> beta two\nWhy two?\n\n${target}\n> one\n> beta\nMerge these.\n\n${target}\n> gamma\nDrop this.`
+    await expect.poll(prompt, { timeout: 15_000 }).toBe(first)
+    await expect(window.locator('.tab.is-on:has-text("Claude")')).toBeVisible()
+    await expect(list).toContainText('Press Enter there to send.')
+
+    // Edited and deleted, then sent again: the prompt holds the new version only.
+    await list.locator('[aria-label="Edit comment"]').first().click()
+    await list.locator('textarea').fill('Rewritten.')
+    await list.locator('textarea').press('Enter')
+    await list.locator('[aria-label="Delete comment"]').nth(1).click()
+    await expect(list).toContainText('Changed since the last send.')
+    await list.locator('.btn:has-text("Send to Claude")').click()
+    const second = `Review comments:\n\n${target}\n> beta two\nRewritten.\n\n${target}\n> gamma\nDrop this.`
+    await expect.poll(prompt, { timeout: 15_000 }).toBe(second)
+    // Over once the button is back: Claude has been brought forward by then.
+    await expect(list.locator('.btn:has-text("Send to Claude")')).toBeEnabled()
+
+    // Typed in since: held back, until asked to paste below.
+    await window.locator('[data-pane-key="claude"] .xterm').click()
+    await window.keyboard.type(' thanks ')
+    await expect.poll(prompt).toBe(`${second} thanks `)
+    await list.locator('.btn:has-text("Send to Claude")').click()
+    await expect(list).toContainText("You've typed in Claude's prompt since the last send.")
+    expect(await prompt()).toBe(`${second} thanks `)
+    await list.locator('.btn:has-text("Paste below it")').click()
+    await expect.poll(prompt, { timeout: 15_000 }).toBe(`${second} thanks ${second}`)
+    // Over once the button is back: Claude has been brought forward by then.
+    await expect(list.locator('.btn:has-text("Send to Claude")')).toBeEnabled()
+
+    // Clicking a comment goes back to its console; submitting takes them all away.
+    await list.locator('.comments__open').first().click()
+    await expect(window.locator('.tab.is-on:has-text("Console")')).toBeVisible()
+    await window.click('.tab[data-tab-key="claude"]')
+    await window.locator('[data-pane-key="claude"] .xterm').click()
+    await window.keyboard.press('Enter')
+    await expect(list).toHaveCount(0)
+    await expect(window.locator('.console-mark')).toHaveCount(0)
+  })
+
+  test.describe('beside the editor', () => {
+    test.use({ editorExtensions: true })
+
+    test('comments from the editor and a console share the prompt', async ({ window, app, profileDir }) => {
+      test.skip(!(await hasCodeServer()), 'code-server is not installed on this machine')
+      test.setTimeout(240_000)
+      const raw = (): Promise<string> => readFile(join(profileDir, 'agent-input.log.raw'), 'utf8').catch(() => '')
+      const prompt = async (): Promise<string> => promptFrom(await raw()).prompt
+
+      await window.click('[aria-label="New session in demo-api"]')
+      await window.fill('#session-name', 'both places')
+      await window.click('.modal__actions .btn--primary')
+      await expect(window.locator('.session-row__name').first()).toHaveText('both places', { timeout: 30_000 })
+      await window.click('.tab:has-text("Editor")')
+      await expect(window.locator('webview')).toHaveCount(1, { timeout: 180_000 })
+      await expect
+        .poll(() => inGuest<boolean>(app, `!!document.querySelector('.monaco-workbench .part.sidebar')`), { timeout: 60_000 })
+        .toBe(true)
+      await pause(2000)
+      await openFile(app, 'routes.py', 'ROUTES')
+      await comment(app, 'From the editor.')
+      await type(app, { key: 'Enter' })
+      await expect
+        .poll(() => inGuest<string>(app, `document.querySelector('.review-widget .comment-body')?.innerText ?? ''`))
+        .toContain('From the editor.')
+      await command(app, 'Maestro: Send to Claude')
+      await expect.poll(prompt, { timeout: 15_000 }).toContain('From the editor.')
+      const editorOnly = await prompt()
+
+      await printInConsole(window, profileDir, ['alpha one'])
+      await window.click('[aria-label="Comment for Claude"]')
+      const at = await consoleCell(window, 0, 2)
+      await window.mouse.click(at.x, at.y)
+      await window.keyboard.type('From the console.')
+      await window.locator('.console-composer .btn:has-text("Send to Claude")').click()
+      const both = `${editorOnly}\n\noutput of console "Console"\n> alpha one\nFrom the console.`
+      await expect.poll(prompt, { timeout: 15_000 }).toBe(both)
+
+      // And the other way round: the editor sending again keeps the console's.
+      await window.click('.tab:has-text("Editor")')
+      await command(app, 'Maestro: Send to Claude')
+      await expect.poll(async () => (await raw()).split('From the editor.').length, { timeout: 15_000 }).toBe(4)
+      await expect.poll(prompt, { timeout: 15_000 }).toBe(both)
+    })
+  })
 })

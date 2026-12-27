@@ -3,6 +3,8 @@ import type { ClaudeLaunch, GitStatus, Preferences, Repo, Session } from '@share
 import { isLocal } from '@shared/types'
 import type { ThemeName } from '@shared/theme'
 import TerminalView from './TerminalView'
+import ConsolePane, { type ConsoleHandle } from './ConsolePane'
+import ConsoleComments, { useConsoleComments, type ConsoleComment } from './ConsoleComments'
 import EditorPane, { type EditorHandle } from './EditorPane'
 import ClaudeLauncher from './ClaudeLauncher'
 import TabBoard, { type BoardTab } from './TabBoard'
@@ -23,7 +25,8 @@ import {
 } from '../lib/layout'
 import { aheadBehind, filesChanged, homeRelative } from '../lib/format'
 import { LandingChip, PushChip } from './Landing'
-import { useShortcuts } from '../lib/shortcuts'
+import { mac, useShortcuts } from '../lib/shortcuts'
+import { chordHint } from '@shared/shortcuts'
 
 /**
  * A tab in the board. Claude and Editor are permanent; script tabs appear when a setup or run
@@ -66,6 +69,8 @@ export interface SessionWindowState {
   scriptTabs: ScriptTab[]
   runningScripts: string[]
   setupRan: boolean
+  /** Comments on console output not yet submitted. Absent from a window older than they are. */
+  comments?: ConsoleComment[]
 }
 
 export function sessionStashKey(sessionId: string): string {
@@ -323,8 +328,38 @@ export default function SessionView({
     [focus]
   )
 
+  // ── comments for Claude ───────────────────────────────────────────────────
+  const comments = useConsoleComments(session.id, initial?.comments, onNotice)
+  const commentIds = useMemo(() => comments.list.map((c) => c.id), [comments.list])
+  const consolePanes = useRef(new Map<string, ConsoleHandle>())
+  const consoleRef = (key: string) => (handle: ConsoleHandle | null) => {
+    if (handle) consolePanes.current.set(key, handle)
+    else consolePanes.current.delete(key)
+  }
+
+  /** Comments on the console or script the keyboard is in, and otherwise in the editor. */
+  const startComment = (): void => {
+    const key = focusRef.current
+    const pane = consolePanes.current.get(key)
+    if (pane) {
+      focus(key, true)
+      pane.comment()
+      return
+    }
+    openTab('editor')
+    // The keyboard goes with it, so Esc reaches the editor and cancels.
+    focus('editor', true)
+    void window.maestro.editor.pick(session.id).then((result) => {
+      if ('error' in result) onNotice(result.error)
+    })
+  }
+
   useShortcuts((shortcut) => {
     if (!active || dialogOpen) return false
+    if (shortcut.kind === 'comment') {
+      startComment()
+      return true
+    }
     if (shortcut.kind === 'tab-step') {
       stepTab(shortcut.delta)
       return true
@@ -346,7 +381,7 @@ export default function SessionView({
     return () => window.removeEventListener('keydown', onKey)
   }, [active])
 
-  // Review comments sent from the editor land in the Claude prompt, so that is where to look next.
+  // Review comments land in the Claude prompt, so that is where to look next.
   useEffect(
     () =>
       window.maestro.editor.onReviewDelivered((sessionId) => {
@@ -777,10 +812,11 @@ export default function SessionView({
       consoleKeys: consoleKeys.current,
       scriptTabs,
       runningScripts,
-      setupRan
+      setupRan,
+      comments: comments.list
     }
     window.maestro.ui.stash(sessionStashKey(session.id), state)
-  }, [session.id, layout, focusKey, consoles, scriptTabs, runningScripts, setupRan])
+  }, [session.id, layout, focusKey, consoles, scriptTabs, runningScripts, setupRan, comments.list])
   useEffect(() => {
     const arrangement: SessionArrangement = {
       layout,
@@ -875,7 +911,12 @@ export default function SessionView({
       onDoubleClick: () => setRenaming(shell.key),
       onClose: () => closeConsole(shell.key),
       pane: (
-        <TerminalView
+        <ConsolePane
+          ref={consoleRef(shell.key)}
+          commentIds={commentIds}
+          onComment={(quote, body, send) =>
+            comments.add({ tab: shell.key, target: `output of console "${shell.label}"`, quote, body }, send)
+          }
           theme={theme}
           spawn={(cols, rows) => window.maestro.pty.shell(session.id, shell.key, shell.label, cols, rows)}
           startToken={shell.token}
@@ -897,7 +938,23 @@ export default function SessionView({
       onActivate: () => openTab(script.key),
       onClose: () => closeScriptTab(script.key),
       pane: (
-        <TerminalView
+        <ConsolePane
+          ref={consoleRef(script.key)}
+          commentIds={commentIds}
+          onComment={(quote, body, send) =>
+            comments.add(
+              {
+                tab: script.key,
+                target:
+                  script.source.kind === 'setup'
+                    ? 'output of the setup script'
+                    : `output of script "${script.label}"`,
+                quote,
+                body
+              },
+              send
+            )
+          }
           theme={theme}
           spawn={(cols, rows) =>
             script.source.kind === 'setup'
@@ -989,16 +1046,9 @@ export default function SessionView({
         )}
         <button
           className="icon-btn"
-          title={`Comment for Claude (${window.maestro.platform === 'mac' ? '⌘⇧C' : 'Ctrl+Shift+C'})`}
+          title={`Comment for Claude (${chordHint({ kind: 'comment' }, mac)})`}
           aria-label="Comment for Claude"
-          onClick={() => {
-            openTab('editor')
-            // The keyboard goes with it, so Esc reaches the editor and cancels.
-            focus('editor', true)
-            void window.maestro.editor.pick(session.id).then((result) => {
-              if ('error' in result) onNotice(result.error)
-            })
-          }}
+          onClick={startComment}
         >
           <i className="ph ph-chat-circle-text" style={{ fontSize: 15 }} />
         </button>
@@ -1026,6 +1076,16 @@ export default function SessionView({
           addLabel="New console"
         />
       </div>
+
+      <ConsoleComments
+        comments={comments}
+        onReveal={(comment) => {
+          // Its tab may have been closed since; the comment outlives it.
+          if (!groupOf(layoutRef.current, comment.tab)) return
+          openTab(comment.tab)
+          consolePanes.current.get(comment.tab)?.reveal(comment.id)
+        }}
+      />
 
       <footer className="session__footer">
         <button

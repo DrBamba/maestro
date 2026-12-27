@@ -25,7 +25,8 @@ import type {
   RemoveRepoOptions,
   Repo,
   Session,
-  StartMode
+  StartMode,
+  ElementComment
 } from '@shared/types'
 import { isLocal } from '@shared/types'
 import { platformOf } from '@shared/platform'
@@ -1017,6 +1018,11 @@ export function registerIpc(): void {
   // ── editor ──────────────────────────────────────────────────────────────────
   // Review comments pasted into a session's Claude: the window brings that Claude forward.
   reviewEndpoint.setDeliveredHandler((sessionId) => broadcast('review:delivered', sessionId))
+
+  reviewEndpoint.onSubmitted = (sessionId) => broadcast('review:submitted', sessionId)
+  ipcMain.handle('review:sendConsole', (_e, sessionId: string, comments: ElementComment[], force: boolean) =>
+    reviewEndpoint.sendConsole(sessionId, comments, force)
+  )
 
   // Pick mode from the shell's button: the next click in this session's editor is commented on.
   ipcMain.handle('review:pick', (_e, sessionId: string) => {

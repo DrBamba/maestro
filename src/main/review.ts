@@ -8,6 +8,7 @@ import { agentStates } from './agentState'
 import { commitBySubject, shortCommit } from './git'
 import { cancelPick, guestFor, pick, type PickedThing } from './picker'
 import { pasteChunks } from '@shared/paste'
+import type { ElementComment, ReviewResult, Session } from '@shared/types'
 
 /**
  * Review comments from the embedded editor, delivered to a session's Claude.
@@ -15,6 +16,8 @@ import { pasteChunks } from '@shared/paste'
  * Maestro's editor extension (src/editor-extension) posts the drafts here. This finds the session
  * from the workspace folder, formats the comments as one message, and pastes it into the Claude
  * prompt without submitting it — the user reads it there and presses Enter.
+ *
+ * Comments on console output come from Maestro's own window instead, and share the one paste.
  *
  * It also runs pick mode for the extension: the next click in the editor chooses what to comment
  * on, and what was chosen goes back to the extension over a request held open for it.
@@ -40,23 +43,12 @@ export interface CodeComment {
   body: string
 }
 
-/** A comment on something picked that is not code. `target` is {@link describeTarget}'s words. */
-export interface ElementComment {
-  kind: 'element'
-  target: string
-  /** Text selected within the target, when the comment is about those words. */
-  quote?: string
-  body: string
-}
-
 export type ReviewComment = CodeComment | ElementComment
 
 export interface ReviewRequest {
   folder: string
   comments: ReviewComment[]
 }
-
-export type ReviewResult = { ok: true } | { error: string; canForce?: true }
 
 const SHA = /^[0-9a-f]{7,40}$/i
 
@@ -128,12 +120,17 @@ function pasteable(text: string): string {
   return text.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')
 }
 
+/** Where comments are written, each place holding its own drafts. */
+type ReviewSource = 'editor' | 'console'
+
 /**
  * Comments pasted into a Claude prompt and not yet submitted, by session: how much was pasted, so
  * an update can take exactly that back out, and whether the user has touched the prompt since.
  */
 interface InPrompt {
   folder: string
+  /** What was pasted, by where it was written: a send from one place keeps the other's comments. */
+  comments: Map<ReviewSource, ReviewComment[]>
   length: number
   touched: boolean
 }
@@ -149,12 +146,21 @@ export interface DeliverOptions {
 export async function deliverReview(
   request: ReviewRequest & DeliverOptions,
   onDelivered: Delivered
-): Promise<ReviewResult | { error: string; canForce: true }> {
-  const comments = Array.isArray(request.comments) ? request.comments : []
-  if (comments.length === 0) return { error: 'There are no comments to send.' }
-
+): Promise<ReviewResult> {
   const session = store.sessions.find((s) => !s.archived && s.worktreePath === request.folder)
   if (!session) return { error: 'This folder is not a Maestro session.' }
+  const comments = Array.isArray(request.comments) ? request.comments : []
+  return deliver(session, 'editor', comments, request, onDelivered)
+}
+
+async function deliver(
+  session: Session,
+  source: ReviewSource,
+  comments: ReviewComment[],
+  options: DeliverOptions,
+  onDelivered: Delivered
+): Promise<ReviewResult> {
+  if (comments.length === 0) return { error: 'There are no comments to send.' }
 
   const claude = ptys.liveClaude(session.id)
   if (!claude) return { error: 'Claude is not running in this session. Start it, then send again.' }
@@ -163,13 +169,23 @@ export async function deliverReview(
   }
 
   const prior = inPrompt.get(session.id)
-  if (prior?.touched && !request.force) {
+  if (prior?.touched && !options.force) {
     return { error: "You've typed in Claude's prompt since the last send.", canForce: true }
   }
 
-  const text = pasteable(await formatReview(session.worktreePath, comments))
+  // What the last paste holds from the other place stays in this one, which replaces it.
+  const all = new Map(prior && !prior.touched ? prior.comments : [])
+  all.set(source, comments)
+  const text = pasteable(await formatReview(session.worktreePath, [...all.values()].flat()))
   // The last version comes out first, character for character, so the prompt holds one copy.
   if (prior && !prior.touched) ptys.write(claude, '\x7f'.repeat(prior.length))
+  // On record before the paste goes in, so typing while it does is noticed.
+  inPrompt.set(session.id, {
+    folder: session.worktreePath,
+    comments: all,
+    length: Array.from(text).length,
+    touched: false
+  })
   // Bracketed pastes, so newlines land in the prompt instead of submitting it, and small ones, so
   // the text shows. Spaced out, so Claude Code reads each as a paste of its own.
   const chunks = pasteChunks(text)
@@ -177,7 +193,6 @@ export async function deliverReview(
     ptys.write(claude, `\x1b[200~${chunk}\x1b[201~`)
     await delay(30)
   }
-  inPrompt.set(session.id, { folder: session.worktreePath, length: Array.from(text).length, touched: false })
   onDelivered(session.id)
   return { ok: true }
 }
@@ -202,6 +217,8 @@ export function noteClaudeInput(sessionId: string, data: string): void {
 }
 
 function submitted(sessionId: string): void {
+  // Told even with no paste on record: an update replaces this process, not the window's drafts.
+  reviewEndpoint.onSubmitted(sessionId)
   const pasted = inPrompt.get(sessionId)
   if (!pasted) return
   inPrompt.delete(sessionId)
@@ -384,10 +401,19 @@ class ReviewEndpoint {
   private starting: Promise<{ url: string; token: string }> | null = null
   private readonly token = randomBytes(24).toString('hex')
   private onDelivered: Delivered = () => {}
+  /** Called with the session when the prompt holding its comments may have gone to Claude. */
+  onSubmitted: (sessionId: string) => void = () => {}
 
   /** Called with the session whenever comments reach its Claude, so the window can show it. */
   setDeliveredHandler(handler: Delivered): void {
     this.onDelivered = handler
+  }
+
+  /** Comments on console output, from Maestro's own window. */
+  sendConsole(sessionId: string, comments: ElementComment[], force: boolean): Promise<ReviewResult> {
+    const session = store.session(sessionId)
+    if (!session) return Promise.resolve({ error: 'Session not found.' })
+    return deliver(session, 'console', comments, { force }, this.onDelivered)
   }
 
   private authorized(req: IncomingMessage): boolean {

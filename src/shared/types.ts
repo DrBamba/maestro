@@ -532,6 +532,18 @@ export interface Preferences {
   repoPickerLimit?: number
 }
 
+/** A review comment on something that is not code. `target` says what, in words for Claude. */
+export interface ElementComment {
+  kind: 'element'
+  target: string
+  /** Text selected within the target, when the comment is about those words. */
+  quote?: string
+  body: string
+}
+
+/** `canForce`: the user typed in the prompt since the last paste, and may paste below it. */
+export type ReviewResult = { ok: true } | { error: string; canForce?: true }
+
 /** The repo picker's button-row limit when the user has not set one. */
 export const DEFAULT_REPO_PICKER_LIMIT = 5
 

@@ -34,7 +34,9 @@ import type {
   Repo,
   Session,
   StartMode,
-  UpdateStatus
+  UpdateStatus,
+  ElementComment,
+  ReviewResult
 } from '@shared/types'
 import { platformOf } from '@shared/platform'
 import type { ThemeName } from '@shared/theme'
@@ -305,9 +307,17 @@ const api = {
       ipcRenderer.invoke('review:pick', sessionId),
     /** Ends pick mode, for an Esc pressed outside the editor. */
     cancelPick: (): void => ipcRenderer.send('review:cancelPick'),
-    /** Review comments from the editor reached a session's Claude prompt. */
+    /** Review comments reached a session's Claude prompt. */
     onReviewDelivered: (cb: (sessionId: string) => void) =>
       subscribe<string>('review:delivered', cb)
+  },
+
+  consoleComments: {
+    /** Pastes comments on console output into the session's Claude prompt, without submitting it. */
+    send: (sessionId: string, comments: ElementComment[], force: boolean): Promise<ReviewResult> =>
+      ipcRenderer.invoke('review:sendConsole', sessionId, comments, force),
+    /** The session's prompt was submitted, or Claude started a turn. */
+    onSubmitted: (cb: (sessionId: string) => void) => subscribe<string>('review:submitted', cb)
   },
 
   ui: {

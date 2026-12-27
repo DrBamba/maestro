@@ -48,6 +48,8 @@ improvements, so that I and everyone else can enjoy it even more :)
   mean: lines of code on either side of a diff, a file, a commit in Git Graph, words in a preview.
   **Send to Claude** puts every comment in the session's prompt for you to send. Until you do, they
   stay editable, and sending again replaces them.
+- **Comment on console output.** The same keys in a console or a script's tab comment on the output you
+  selected, or on what you click or drag over next.
 - **Land the work.** Rebase or merge back onto the base branch, or open a PR with `gh`.
 
 Runs on macOS and Ubuntu.
@@ -260,6 +262,7 @@ Shift widens the jump: brackets alone move inside the session, and with shift th
 | `⌘⇧←→↑↓` | the pane in that direction |
 | `⌘⇧A` | the next session asking for you, or finished unread |
 | `⌘K` `⌘N` | palette, new session |
+| `⌘⇧C` | comment for Claude, on a console's output or in the editor |
 
 Inside the editor pane, tab and session jumps still work. `⌘⇧arrows` and `⌘K` stay VS Code's.
 

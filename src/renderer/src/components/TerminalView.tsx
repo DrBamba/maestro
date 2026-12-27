@@ -69,6 +69,8 @@ export interface TerminalViewProps {
    * one. A terminal has no Shift+Enter of its own: without this it sends a plain Enter.
    */
   shiftEnterNewline?: boolean
+  /** Filled with the terminal while it is mounted, for a pane that reads its output. */
+  terminalRef?: React.RefObject<Terminal | null>
 }
 
 export default function TerminalView({
@@ -80,7 +82,8 @@ export default function TerminalView({
   focusToken = 0,
   onExit,
   onSpawned,
-  shiftEnterNewline = false
+  shiftEnterNewline = false,
+  terminalRef
 }: TerminalViewProps): React.JSX.Element {
   const hostRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
@@ -187,6 +190,7 @@ export default function TerminalView({
     })
 
     termRef.current = term
+    if (terminalRef) terminalRef.current = term
     fitRef.current = fit
 
     term.onData((data) => {
@@ -235,6 +239,7 @@ export default function TerminalView({
         console.error('[terminal] dispose failed', err)
       }
       termRef.current = null
+      if (terminalRef) terminalRef.current = null
       fitRef.current = null
       ptyIdRef.current = null
     }
