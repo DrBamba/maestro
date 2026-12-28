@@ -112,6 +112,28 @@ test('a session shows when its work lands on main, is pushed, and moves on', asy
   await expect(window.locator('.session__header .push-chip')).toHaveText('Pushed · not merged')
 })
 
+test('a landing seen while a session is open stays on its row after leaving it', async ({
+  window,
+  profileDir
+}) => {
+  const repoPath = await withOrigin(profileDir)
+  await createSession(window, 'routes cleanup')
+  await createSession(window, 'health check')
+  const session = await sessionNamed(window, 'health check')
+  const mark = row(window, 'health check').locator('.sync')
+  await commit(session.path, 'health.py')
+  await exec('git', ['merge', '-q', '--ff-only', session.branch], { cwd: repoPath })
+  await exec('git', ['push', '-q', 'origin', 'main'], { cwd: repoPath })
+  await expect(mark).toHaveClass(/is-remote/, { timeout: 15_000 })
+
+  await row(window, 'routes cleanup').click()
+  await expect(row(window, 'routes cleanup')).toHaveClass(/is-active/)
+  // Read once, not waited for: the sidebar's own poll would put it right in the end.
+  expect(await mark.evaluateAll((marks) => marks.map((el) => el.className))).toEqual([
+    expect.stringContaining('is-remote')
+  ])
+})
+
 test('a session that is not open still shows its landing in the sidebar', async ({
   window,
   profileDir

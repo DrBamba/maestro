@@ -88,6 +88,11 @@ const UPDATED_KEY = 'app:updated'
 /** How often every session's branch is checked for the sidebar; the active one is polled faster. */
 const SYNC_POLL_MS = 20_000
 
+/** The part of a session's status its sidebar row shows. */
+function syncOf({ base, ahead, unpushed, landing }: GitStatus): BranchSync {
+  return { base, ahead, unpushed, landing }
+}
+
 export default function App(): React.JSX.Element {
   const [repos, setRepos] = useState<Repo[]>([])
   const [sessions, setSessions] = useState<Session[]>([])
@@ -137,6 +142,7 @@ export default function App(): React.JSX.Element {
   const restoredWindow = useRef(false)
   const [localCollapsed, setLocalCollapsed] = useState(false)
   const [statuses, setStatuses] = useState<Record<string, GitStatus | null>>({})
+  const [syncs, setSyncs] = useState<Record<string, BranchSync>>({})
   /*
    * Stable, and a no-op when nothing changed. Each poll returns a fresh object, so an identity check
    * re-rendered the whole app every four seconds; an unstable callback re-ran the poll on every
@@ -148,8 +154,13 @@ export default function App(): React.JSX.Element {
         ? prev
         : { ...prev, [sessionId]: status }
     )
+    if (!status) return
+    // Its row falls back to this once another session is opened, long before the marks' next poll.
+    const sync = syncOf(status)
+    setSyncs((prev) =>
+      JSON.stringify(prev[sessionId]) === JSON.stringify(sync) ? prev : { ...prev, [sessionId]: sync }
+    )
   }, [])
-  const [syncs, setSyncs] = useState<Record<string, BranchSync>>({})
   const [keepUps, setKeepUps] = useState<Record<string, KeepUpStatus>>({})
   const [remote, setRemote] = useState<string | null>(null)
 
@@ -343,15 +354,7 @@ export default function App(): React.JSX.Element {
   const rowSyncs = useMemo(
     () =>
       activeId && activeStatus
-        ? {
-            ...syncs,
-            [activeId]: {
-              base: activeStatus.base,
-              ahead: activeStatus.ahead,
-              unpushed: activeStatus.unpushed,
-              landing: activeStatus.landing
-            }
-          }
+        ? { ...syncs, [activeId]: syncOf(activeStatus) }
         : syncs,
     [syncs, activeId, activeStatus]
   )
