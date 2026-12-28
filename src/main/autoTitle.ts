@@ -32,6 +32,8 @@ interface Watch {
   timer: NodeJS.Timeout
   /** When the first exchange appeared. Null while nothing has been said yet. */
   spokeAt: number | null
+  /** An attempt is under way. Titling a split asks Claude, which outlasts a poll. */
+  busy: boolean
 }
 
 class TitleWatcher {
@@ -51,13 +53,14 @@ class TitleWatcher {
     const timer = setInterval(() => void this.tick(sessionId), POLL_MS)
     // Unreferenced so a pending poll can never hold the process open at quit.
     timer.unref?.()
-    this.watches.set(sessionId, { timer, spokeAt: null })
+    this.watches.set(sessionId, { timer, spokeAt: null, busy: false })
   }
 
   private async tick(sessionId: string): Promise<void> {
     const watch = this.watches.get(sessionId)
-    if (!watch) return
+    if (!watch || watch.busy) return
 
+    watch.busy = true
     let attempt: TitleAttempt
     try {
       attempt = (await this.apply?.(sessionId)) ?? 'done'
@@ -66,6 +69,8 @@ class TitleWatcher {
       console.error('[autoTitle] naming failed', err)
       this.cancel(sessionId)
       return
+    } finally {
+      watch.busy = false
     }
 
     if (attempt === 'named') {

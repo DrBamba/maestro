@@ -32,7 +32,8 @@ import { resolveBinary } from './shellEnv'
 import { cloneAs, cloneName, setRepoAccount } from './githubAccount'
 import { profile } from './profile'
 import { randomHandle } from './handles'
-import { newestConversation, snapshotConversation } from './claudeHistory'
+import { newestConversation, snapshotConversation, splitOpening } from './claudeHistory'
+import { titleSplit } from './splitTitle'
 import { titleWatcher } from './autoTitle'
 import { isBackground, setupCommand, setupScriptIn } from './setupScript'
 import { syncSharedFolderNote } from './sharedFolder'
@@ -890,7 +891,7 @@ export type TitleAttempt =
 /**
  * Names a session from the title Claude gave its first conversation, replacing the random handle it
  * was created with. What it returns tells the caller whether to keep waiting, and — through `idle` —
- * whether waiting has even begun.
+ * whether waiting has even begun. Claude titles no fork, so a split's title is asked for instead.
  *
  * The worktree directory keeps its handle for good: Claude Code's history key is the absolute path,
  * so moving it would orphan the very transcript this title came from. The branch is renamed too,
@@ -898,13 +899,26 @@ export type TitleAttempt =
  * to whoever made it, and a pushed one has a remote copy and possibly a PR pointing at it.
  */
 export async function applyGeneratedTitle(sessionId: string): Promise<TitleAttempt> {
-  const session = store.session(sessionId)
+  let session = store.session(sessionId)
   if (!session?.awaitingTitle) return 'done'
 
   const conversation = await newestConversation(session.worktreePath)
   // A split starts with the conversation it carried over, which is not its own to be named by.
   if (!conversation || conversation.id === session.splitConversation) return 'idle'
-  const title = conversation.title
+  let title = conversation.title
+  if (!title && session.splitConversation) {
+    const opening = await splitOpening(session.worktreePath, conversation.id, session.splitConversation)
+    if (opening) {
+      if (!opening.message) return 'idle'
+      // Asked once per launch: failing leaves the session awaiting its title for the next one.
+      const written = await titleSplit(opening)
+      if (!written) return 'done'
+      title = written
+      // It may have been renamed or removed while Claude was writing.
+      session = store.session(sessionId)
+      if (!session?.awaitingTitle) return 'done'
+    }
+  }
   if (!title) return 'waiting'
 
   const patch: Partial<Session> = { name: title, awaitingTitle: undefined }

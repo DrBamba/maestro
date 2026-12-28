@@ -317,6 +317,83 @@ test('a split continues its own conversation after a restart', async ({
   expect((await agentLog()).match(/--fork-session/g)).toHaveLength(1)
 })
 
+/**
+ * Forks the way Claude Code does: the carried entries keep their uuids, the opening message follows
+ * under a new one, and no title is ever written. Asked for one with `-p`, it answers.
+ */
+const FORKING_CLAUDE = `#!/bin/sh
+if [ "$1" = "-p" ]; then
+  { echo "TITLE ARGS: $*"; cat; } >> "$MAESTRO_E2E_LOG"
+  echo "Add audit log"
+  exit 0
+fi
+printf 'ARGS: %s\\n' "$*" >> "$MAESTRO_E2E_LOG"
+dir="$CLAUDE_CONFIG_DIR/projects/$(pwd | tr './' '--')"
+mkdir -p "$dir"
+file="$dir/stub-$$.jsonl"
+# Timestamps here are whole seconds, and the fork has to be the newer conversation.
+[ "$1" = "--resume" ] && cat "$dir/$2.jsonl" > "$file" && sleep 1.1
+say() {
+  printf '{"type":"user","uuid":"%s","timestamp":"%s","message":{"content":"%s"}}\\n' \\
+    "$$-$(date +%s)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >> "$file"
+}
+for last; do :; done
+case "$last" in ''|--*) ;; *) say "$last" ;; esac
+while IFS= read -r line; do say "$line"; done
+`
+
+test.describe('with a Claude that never titles a fork', () => {
+  test.use({ stubs: { claude: FORKING_CLAUDE } })
+
+  test('a split is named, with its branch, from the first message of its own', async ({
+    window,
+    agentLog
+  }) => {
+    await createSession(window, 'export api')
+    await expect.poll(agentLog, { timeout: 20_000 }).toContain('export api')
+    const split = window.locator('[aria-label="Split session"]').filter({ visible: true })
+    const create = window.locator('.modal__actions .btn--primary')
+    const active = window.locator('.session-row.is-active .session-row__name')
+
+    await split.click()
+    await window.fill('#session-name', 'now the audit log')
+    await create.click()
+    await expect(active).toHaveText('Add audit log', { timeout: 30_000 })
+    expect((await sessionNamed(window, 'Add audit log')).branch).toBe('feature/add-audit-log')
+    const log = await agentLog()
+    expect(log).toMatch(/<earlier>\nexport api\n<\/earlier>\n\n<new>\nnow the audit log\n<\/new>/)
+    expect(log.match(/^TITLE ARGS/gm)).toHaveLength(1)
+
+    // Nothing said yet, so there is nothing to name it from.
+    await row(window, 'export api').click()
+    await split.click()
+    await create.click()
+    await expect.poll(async () => (await agentLog()).match(/--fork-session/g)).toHaveLength(2)
+    await window.waitForTimeout(5000)
+    expect((await agentLog()).match(/^TITLE ARGS/gm)).toHaveLength(1)
+
+    // A name already on another branch gets a suffix.
+    const id = await window.evaluate(async () => {
+      const { sessions } = await window.maestro.snapshot()
+      return sessions.reduce((a, b) => (a.createdAt > b.createdAt ? a : b)).id
+    })
+    await window.locator('.xterm').filter({ visible: true }).first().click()
+    await window.keyboard.type('log it twice')
+    await window.keyboard.press('Enter')
+    await expect
+      .poll(
+        () =>
+          window.evaluate(
+            async (wanted) =>
+              (await window.maestro.snapshot()).sessions.find((s) => s.id === wanted)!.branch,
+            id
+          ),
+        { timeout: 20_000 }
+      )
+      .toBe('feature/add-audit-log-2')
+  })
+})
+
 test('merging a session cut from another lands it on that one, not main', async ({
   window,
   profileDir

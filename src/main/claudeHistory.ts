@@ -20,6 +20,9 @@ const MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024
 
 interface TranscriptEntry {
   type?: string
+  uuid?: string
+  /** Written by Claude Code itself, in the user's place. */
+  isMeta?: boolean
   customTitle?: string
   aiTitle?: string
   lastPrompt?: string
@@ -38,11 +41,10 @@ interface Parsed extends Conversation {
 }
 
 /**
- * The opening line the user typed, used to name a conversation Claude never titled. Turns whose
- * content is a wrapper — system reminders, command output, caveats — are skipped: they are
- * machinery, not something the user would recognise.
+ * What the user typed in a turn. Turns whose content is a wrapper — system reminders, command
+ * output, caveats — come back empty: they are machinery, not something the user would recognise.
  */
-function openingPrompt(entry: TranscriptEntry): string {
+function typedText(entry: TranscriptEntry): string {
   const content = entry.message?.content
   let text = ''
   if (typeof content === 'string') text = content
@@ -54,8 +56,12 @@ function openingPrompt(entry: TranscriptEntry): string {
     text = part?.text ?? ''
   }
   text = text.trim()
-  if (!text || text.startsWith('<')) return ''
-  return text.split('\n').find((line) => line.trim())?.trim().slice(0, 90) ?? ''
+  return text.startsWith('<') ? '' : text
+}
+
+/** The opening line the user typed, used to name a conversation Claude never titled. */
+function openingPrompt(entry: TranscriptEntry): string {
+  return typedText(entry).split('\n').find((line) => line.trim())?.trim().slice(0, 90) ?? ''
 }
 
 async function parseTranscript(file: string, id: string, now: number): Promise<Parsed | null> {
@@ -210,4 +216,61 @@ function isTitle(line: string): boolean {
   } catch {
     return false
   }
+}
+
+/** The first message typed into a split session, and the last few it was split after. */
+export interface SplitOpening {
+  earlier: string[]
+  /** Empty until something is said in the split itself. */
+  message: string
+}
+
+/**
+ * How a split's own conversation opens. A fork repeats the entries it carried over under their
+ * original uuids, so the first message with a new one is the split's own.
+ *
+ * Null when `conversationId` is no fork of `carriedId`: a conversation begun from nothing here,
+ * which Claude titles itself.
+ */
+export async function splitOpening(
+  worktreePath: string,
+  conversationId: string,
+  carriedId: string
+): Promise<SplitOpening | null> {
+  const carried = new Set(
+    (await readEntries(worktreePath, carriedId)).flatMap((entry) => entry.uuid ?? [])
+  )
+  const earlier: string[] = []
+  let message = ''
+  let isFork = false
+  for (const entry of await readEntries(worktreePath, conversationId)) {
+    const isCarried = entry.uuid !== undefined && carried.has(entry.uuid)
+    if (isCarried) isFork = true
+    if (message || entry.type !== 'user' || entry.isMeta) continue
+    const text = typedText(entry)
+    if (!text || text.startsWith('[Request interrupted')) continue
+    if (isCarried) earlier.push(text.slice(0, 500))
+    else message = text.slice(0, 4000)
+  }
+  return isFork ? { earlier: earlier.slice(-5), message } : null
+}
+
+async function readEntries(worktreePath: string, id: string): Promise<TranscriptEntry[]> {
+  for (const dir of claudeHistoryDirs(worktreePath)) {
+    let text: string
+    try {
+      text = await readFile(join(dir, `${id}.jsonl`), 'utf8')
+    } catch {
+      // Try the next encoding variant.
+      continue
+    }
+    return text.split('\n').flatMap((line) => {
+      try {
+        return [JSON.parse(line) as TranscriptEntry]
+      } catch {
+        return []
+      }
+    })
+  }
+  return []
 }
