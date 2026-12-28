@@ -209,6 +209,44 @@ test('uncommitted changes to an incoming file hold it back', async ({ window, pr
   await expect.poll(() => read(join(session.path, 'notes.txt')), { timeout: 15_000 }).toBe('theirs')
 })
 
+test('Update now does not wait for the pause', async ({ window, profileDir }) => {
+  const push = await withColleague(profileDir)
+  const session = await createSession(window, 'in a hurry')
+  await expect(chip(window)).toHaveText('Up to date with main', { timeout: 15_000 })
+  await say(profileDir, session.id, 'working')
+  await expect(row(window, 'in a hurry').locator('.dot')).toHaveClass(/is-working/)
+
+  let n = 0
+  const writing = setInterval(
+    () => void writeFile(join(session.path, 'draft.txt'), `${n++}\n`, 'utf8'),
+    500
+  )
+  try {
+    await push('theirs.txt', 'theirs')
+    await expect(chip(window)).toHaveText('1 commit ready', { timeout: 15_000 })
+    await chip(window).click()
+    await window.click('.keep-up__menu .btn')
+    await expect.poll(() => existsSync(join(session.path, 'theirs.txt')), { timeout: 5_000 }).toBe(true)
+    await expect(chip(window)).toHaveText('Up to date with main')
+    await expect(window.locator('.keep-up__detail')).toHaveText('Merged 1 commit from main, just now.')
+
+    // Refused over an uncommitted file, it says so where it was pressed.
+    await writeFile(join(session.path, 'notes.txt'), 'original\nand mine\n', 'utf8')
+    await push('notes.txt', 'theirs')
+    await window.click('.keep-up__menu .btn', { timeout: 15_000 })
+    await expect(window.locator('.keep-up__detail')).toHaveText(
+      'Your uncommitted changes touch the same files. Commit them to update.',
+      { timeout: 5_000 }
+    )
+    await expect(window.locator('.keep-up__menu .btn')).toHaveCount(0)
+    expect(await read(join(session.path, 'notes.txt'))).toBe('original\nand mine')
+  } finally {
+    clearInterval(writing)
+    await say(profileDir, session.id, 'done')
+    await expect(row(window, 'in a hurry').locator('.dot')).toHaveClass(/is-done/)
+  }
+})
+
 test('a conflict asks from under its session, and the answer goes in', async ({ window, profileDir }) => {
   const push = await withColleague(profileDir)
   const session = await createSession(window, 'conflicted')

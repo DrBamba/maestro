@@ -190,13 +190,15 @@ export function setKeepUpdated(sessionId: string, on: boolean): void {
 }
 
 /** Puts the waiting commits in without waiting for a pause, or tries again after a failure. */
-export function updateNow(sessionId: string): void {
+export async function updateNow(sessionId: string): Promise<void> {
   const entry = entries.get(sessionId)
   if (!entry) return
+  // A pass already under way may be past the point of asking, and would clear these as it ends.
+  while (entry.pass) await entry.pass
   entry.now = true
   entry.refused = ''
   entry.retryAt = 0
-  void check(sessionId)
+  await check(sessionId)
 }
 
 /** Passes on the commits the base has now. */

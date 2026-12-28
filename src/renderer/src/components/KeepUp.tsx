@@ -36,7 +36,8 @@ function headline(status: KeepUpStatus): string {
 
 function explain(status: KeepUpStatus): string {
   const { base, commits, last } = status
-  if (status.unreachable && status.phase !== 'failed') return 'Could not fetch from origin. Check the connection.'
+  // Commits already here can still go in, so what holds them matters more than the connection.
+  if (status.unreachable && status.phase !== 'failed' && status.phase !== 'waiting') return 'Could not fetch from origin. Check the connection.'
   switch (status.phase) {
     case 'current':
       return last
@@ -80,6 +81,7 @@ interface KeepUpChipProps {
  */
 export function KeepUpChip({ session, status, git, base }: KeepUpChipProps): React.JSX.Element {
   const [open, setOpen] = useState(false)
+  const [updating, setUpdating] = useState(false)
   const on = session.keepUpdated === true
   const shown: KeepUpStatus = status ?? { phase: 'current', base: '', commits: 0 }
 
@@ -92,9 +94,10 @@ export function KeepUpChip({ session, status, git, base }: KeepUpChipProps): Rea
     return () => window.removeEventListener('keydown', onKey)
   }, [open])
 
-  const act = (run: (id: string) => Promise<void>) => (): void => {
-    setOpen(false)
-    void run(session.id)
+  /** The menu stays open, since its text is where the user reads what came of it. */
+  const update = (): void => {
+    setUpdating(true)
+    void window.maestro.keepUp.now(session.id).finally(() => setUpdating(false))
   }
 
   return (
@@ -127,14 +130,10 @@ export function KeepUpChip({ session, status, git, base }: KeepUpChipProps): Rea
             <div className="keep-up__detail">
               {on ? explain(shown) : `Merges new commits from ${base} during pauses in editing.`}
             </div>
-            {on && shown.phase === 'waiting' && (
-              <button className="btn btn--small" onClick={act(window.maestro.keepUp.now)}>
-                Update now
-              </button>
-            )}
-            {on && shown.phase === 'failed' && (
-              <button className="btn btn--small" onClick={act(window.maestro.keepUp.now)}>
-                Try again
+            {/* Only a pause can be skipped: an overlap or a busy git holds the merge back regardless. */}
+            {on && (shown.phase === 'failed' || (shown.phase === 'waiting' && shown.on === 'pause')) && (
+              <button className="btn btn--small" disabled={updating} onClick={update}>
+                {updating ? 'Updating…' : shown.phase === 'failed' ? 'Try again' : 'Update now'}
               </button>
             )}
             {on && shown.run && (

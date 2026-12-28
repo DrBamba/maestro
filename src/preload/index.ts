@@ -266,7 +266,7 @@ const api = {
   keepUp: {
     set: (sessionId: string, on: boolean): Promise<void> =>
       ipcRenderer.invoke('keepUp:set', sessionId, on),
-    /** Takes the waiting commits without waiting for a pause. */
+    /** Takes the waiting commits without waiting for a pause. Settles once that was tried. */
     now: (sessionId: string): Promise<void> => ipcRenderer.invoke('keepUp:now', sessionId),
     /** Passes on the commits there are now; later ones are offered again. */
     skip: (sessionId: string): Promise<void> => ipcRenderer.invoke('keepUp:skip', sessionId),
